@@ -28,11 +28,23 @@ jobs:
           uv tool install prek
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Load pinned just version
+        run: grep -E '^JUST_VERSION=' install/versions.sh >> "$GITHUB_ENV"
+
+      # embed-command shells out to `just`; same setup as ci.yml's lint job.
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: ${{ env.JUST_VERSION }} # zizmor: ignore[unpinned-tools]
+
       - name: Bump hook revs
         run: prek update
 
+      # Scheduled runs check out main, so no-commit-to-branch always fails here.
       - name: Run hooks against the new revs
         run: prek run --all-files
+        env:
+          SKIP: no-commit-to-branch
 
       - uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
         with:
