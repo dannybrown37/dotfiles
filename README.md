@@ -101,6 +101,7 @@ Commands are auto-documented with a # @doc comment on the same line as the comma
 | `gh` | GitHub CLI -- PRs, issues, workflows, and more | `bin/stubs.sh` |
 | `git-absorb` | Auto-fixup commits by matching hunks to the right commit | git-absorb | `bin/stubs.sh` |
 | `git-open` | Open current repo/branch in browser | git-open [remote] [branch] | `bin/stubs.sh` |
+| `git-sync` | Backs the git sync alias in config/.gitconfig | git sync | `scripts/git-sync.sh` |
 | `gitdoctor` | Diagnose why a GitHub push is refused (HTTPS chain or SSH): gitdoctor [repo-dir] | `config/.bash_aliases` |
 | `gitlines` | Count lines of code in all files from current branch | `config/.bash_aliases` |
 | `gitwf` | Show the git workflow cheat sheet (git start / ship / done) | `config/.bash_aliases` |
