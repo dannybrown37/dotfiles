@@ -464,7 +464,7 @@ def test_agent_that_dies_at_once_keeps_its_window(
     """A missing or crashing agent CLI must show as exited, not vanish."""
     store = Store(tmp_path / 'state')
     request = make_request(repo, tmp_path)
-    crashing = SpawnRequest(**{**request.__dict__, 'binary': 'false'})
+    crashing = dataclasses.replace(request, binary='false')
     record = spawn_agent(store, tmux, crashing)
     wait_for(lambda: agent_views(store, tmux)[0].state == AgentState.EXITED)
     assert record.window_id in tmux.panes()
@@ -486,7 +486,7 @@ def test_reused_name_ignores_late_state_from_killed_agent(
     spawn_agent(
         store,
         tmux,
-        SpawnRequest(**{**request.__dict__, 'binary': str(silent_agent)}),
+        dataclasses.replace(request, binary=str(silent_agent)),
     )
     assert agent_views(store, tmux)[0].state == AgentState.UNKNOWN
 

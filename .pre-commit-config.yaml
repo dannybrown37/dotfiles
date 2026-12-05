@@ -5,7 +5,7 @@ repos:
   # ruff and pytest live in git-a-grip so every repo shares one copy, rather
   # than each keeping its own `bash -c '... && git add "$@"'` wrapper.
   - repo: https://github.com/dannybrown37/git-a-grip
-    rev: v0.16.2
+    rev: v0.17.0
     hooks:
       # git-a-grip only floors commitizen (>=4.0); match the commit-msg hook's rev.
       - id: commitizen-early
@@ -21,8 +21,7 @@ repos:
         args: ['--runner=uv run pytest', scripts/, -q]
         files: ^scripts/.*\.py$
         stages: [pre-push]
-      - id: mypy
-        args: ['--runner=uv run --with mypy mypy', scripts/, --ignore-missing-imports]
+      - id: ty
         files: ^scripts/.*\.py$
       # The hook ships always_run, which would shell out on every commit;
       # the help text is derived from install/ headers and the justfile,

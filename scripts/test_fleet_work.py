@@ -2,6 +2,7 @@
 
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,8 +37,8 @@ CONFIG = JiraConfig(
 )
 
 
-def fetchers(**overrides: object) -> Fetchers:
-    defaults: dict[str, object] = {
+def fetchers(**overrides: Any) -> Fetchers:  # noqa: ANN401 -- heterogeneous fakes
+    defaults: dict[str, Any] = {
         'org_repos': lambda _orgs, _cache: ([REPO], []),
         'jira_config': lambda _env: CONFIG,
         'tickets': lambda _config: [TICKET],
@@ -46,7 +47,7 @@ def fetchers(**overrides: object) -> Fetchers:
             ProfileAlarms(p, (), needs_login=False, error='') for p in profiles
         ],
     }
-    return Fetchers(**(defaults | overrides))  # type: ignore[arg-type]
+    return Fetchers(**(defaults | overrides))
 
 
 FULL_ENV = {
