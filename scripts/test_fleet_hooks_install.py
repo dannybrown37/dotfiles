@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -42,12 +43,12 @@ def settings(tmp_path: Path) -> Path:
 
 
 def fleet_entries(
-    data: dict[str, object],
+    data: dict[str, Any],
     event: str,
 ) -> list[dict[str, object]]:
     return [
         hook
-        for entry in data['hooks'][event]  # type: ignore[index]
+        for entry in data['hooks'][event]
         for hook in entry['hooks']
         if 'fleet-hook.sh' in hook['command']
     ]

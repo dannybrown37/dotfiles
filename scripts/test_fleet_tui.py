@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from textual.binding import Binding
 from textual.coordinate import Coordinate
 from textual.pilot import Pilot
 from textual.widget import Widget
@@ -306,7 +307,11 @@ def test_h_and_l_switch_tabs(
 
 
 def test_lazygit_moved_off_g_so_g_can_mean_top() -> None:
-    keys = {binding.key: binding.action for binding in FleetApp.BINDINGS}  # type: ignore[union-attr]
+    keys = {
+        binding.key: binding.action
+        for binding in FleetApp.BINDINGS
+        if isinstance(binding, Binding)
+    }
     assert keys['L'] == 'lazygit'
     assert keys['g'] == 'table("scroll_top")'
 

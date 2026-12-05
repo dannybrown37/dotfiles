@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from fleet.autopilot import (
+    GhRunner,
     PR_FILE,
     PrDraft,
     ai_trailer_commits,
@@ -112,7 +113,7 @@ def test_ai_trailer_commits_finds_offending_commits(repo: Path) -> None:
     assert len(ai_trailer_commits(repo, 'main')) == 1
 
 
-def fake_gh(calls: list[list[str]]) -> object:
+def fake_gh(calls: list[list[str]]) -> GhRunner:
     def run(args: list[str], body: str) -> str:
         calls.append([*args, body])
         return 'https://github.example.test/o/r/pull/7\n'
@@ -130,7 +131,7 @@ def test_open_draft_pr_commits_pushes_and_opens(repo: Path) -> None:
     (repo / 'a.txt').write_text('changed\n')
     write_pr_file(repo, 'fix: a\n\nWhy.\n\nCo-Authored-By: Claude <a@b.c>\n')
     calls: list[list[str]] = []
-    url = open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))  # type: ignore[arg-type]
+    url = open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))
     assert url == 'https://github.example.test/o/r/pull/7'
     message = git(repo, 'log', '-1', '--format=%B')
     assert message.strip() == 'fix: a\n\nWhy.'
@@ -146,13 +147,13 @@ def test_open_draft_pr_commits_pushes_and_opens(repo: Path) -> None:
 def test_open_draft_pr_with_nothing_to_ship_fails(repo: Path) -> None:
     write_pr_file(repo, 'fix: a\n')
     with pytest.raises(ValueError, match='nothing to ship'):
-        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh([]))  # type: ignore[arg-type]
+        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh([]))
 
 
 def test_open_draft_pr_without_pr_file_fails(repo: Path) -> None:
     (repo / 'a.txt').write_text('changed\n')
     with pytest.raises(ValueError, match=PR_FILE):
-        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh([]))  # type: ignore[arg-type]
+        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh([]))
 
 
 def test_open_draft_pr_refuses_agent_commits_with_trailers(repo: Path) -> None:
@@ -162,7 +163,7 @@ def test_open_draft_pr_refuses_agent_commits_with_trailers(repo: Path) -> None:
     write_pr_file(repo, 'fix: b\n')
     calls: list[list[str]] = []
     with pytest.raises(ValueError, match='AI attribution'):
-        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))  # type: ignore[arg-type]
+        open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))
     assert not calls
     assert not git(repo, 'ls-remote', 'origin', 'abc-1-fix').strip()
 
@@ -175,7 +176,7 @@ def test_open_draft_pr_ships_agent_commits_without_new_changes(
     git(repo, 'commit', '-qm', 'fix: b')
     write_pr_file(repo, 'fix: b\n\nWhy.\n')
     calls: list[list[str]] = []
-    open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))  # type: ignore[arg-type]
+    open_draft_pr(repo, 'abc-1-fix', 'main', fake_gh(calls))
     assert git(repo, 'log', '-1', '--format=%s').strip() == 'fix: b'
     assert calls
 
@@ -185,5 +186,5 @@ def test_open_draft_pr_omits_base_for_a_commit_sha(repo: Path) -> None:
     write_pr_file(repo, 'fix: a\n')
     sha = git(repo, 'rev-parse', 'main').strip()
     calls: list[list[str]] = []
-    open_draft_pr(repo, 'abc-1-fix', sha, fake_gh(calls))  # type: ignore[arg-type]
+    open_draft_pr(repo, 'abc-1-fix', sha, fake_gh(calls))
     assert '--base' not in calls[0]
