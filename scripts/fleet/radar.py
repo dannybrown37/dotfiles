@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 SEARCH_FIELDS = 'repository,number,title,author,url,isDraft,createdAt'
 DETAIL_FIELDS = 'additions,deletions,files,headRefOid,statusCheckRollup'
@@ -217,26 +218,26 @@ def checks_state(rollup: Sequence[Mapping[str, str]]) -> ChecksState:
 
 
 def parse_pull_request(
-    search: Mapping[str, object],
-    detail: Mapping[str, object],
+    search: Mapping[str, Any],
+    detail: Mapping[str, Any],
 ) -> PullRequest:
     repository = search['repository']
     author = search.get('author') or {}
     files = detail.get('files') or []
     return PullRequest(
-        repo=str(repository['nameWithOwner']),  # type: ignore[index]
-        number=int(search['number']),  # type: ignore[call-overload]
+        repo=str(repository['nameWithOwner']),
+        number=int(search['number']),
         title=str(search['title']),
-        author=str(author.get('login', '')),  # type: ignore[attr-defined]
-        is_bot=bool(author.get('is_bot')),  # type: ignore[attr-defined]
+        author=str(author.get('login', '')),
+        is_bot=bool(author.get('is_bot')),
         url=str(search['url']),
         is_draft=bool(search.get('isDraft')),
         created_at=parse_time(str(search['createdAt'])),
-        additions=int(detail.get('additions') or 0),  # type: ignore[call-overload]
-        deletions=int(detail.get('deletions') or 0),  # type: ignore[call-overload]
-        files=tuple(str(f['path']) for f in files),  # type: ignore[attr-defined]
+        additions=int(detail.get('additions') or 0),
+        deletions=int(detail.get('deletions') or 0),
+        files=tuple(str(f['path']) for f in files),
         head_sha=str(detail.get('headRefOid', '')),
-        checks=checks_state(detail.get('statusCheckRollup') or []),  # type: ignore[arg-type]
+        checks=checks_state(detail.get('statusCheckRollup') or []),
     )
 
 

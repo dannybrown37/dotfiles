@@ -12,6 +12,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from fleet.agents import AgentState
 
@@ -92,7 +93,7 @@ def write_json_atomically(
     Path(tmp_name).replace(path)
 
 
-def read_json(path: Path) -> dict[str, object] | None:
+def read_json(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -100,13 +101,13 @@ def read_json(path: Path) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def parse_live_state(data: dict[str, object]) -> LiveState | None:
+def parse_live_state(data: dict[str, Any]) -> LiveState | None:
     try:
         return LiveState(
             state=AgentState(str(data['state'])),
             event=str(data.get('event', '')),
             message=str(data.get('message', '')),
-            updated_at=float(data.get('updated_at', 0)),  # type: ignore[arg-type]
+            updated_at=float(data.get('updated_at', 0)),
             launch_id=str(data.get('launch_id', '')),
         )
     except (KeyError, ValueError):
@@ -131,7 +132,7 @@ class Store:
         data = read_json(self.record_path(name))
         if data is None:
             raise KeyError(name)
-        return AgentRecord(**data)  # type: ignore[arg-type]
+        return AgentRecord(**data)
 
     def list_records(self) -> list[AgentRecord]:
         if not self.agents_dir.is_dir():
@@ -144,7 +145,7 @@ class Store:
             if data is None:
                 continue
             try:
-                records.append(AgentRecord(**data))  # type: ignore[arg-type]
+                records.append(AgentRecord(**data))
             except TypeError:
                 continue
         return sorted(records, key=lambda record: record.created_at)
