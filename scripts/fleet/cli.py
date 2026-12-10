@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,18 @@ from pathlib import Path
 from fleet import VERSION, aws, jira, radar
 from fleet.agents import AGENT_KINDS, validate_agent_name
 from fleet.autopilot import PLAN_FILE, autopilot_prompt, open_draft_pr
+from fleet.gc import (
+    WORKTREES_SUFFIX,
+    find_worktrees,
+    format_table,
+    find_merged_pr,
+    pick_action,
+    projects_dir,
+    prune,
+    read_facts,
+    remove,
+    stderr_of,
+)
 from fleet.hooks_install import (
     CLAUDE_SETTINGS,
     COPILOT_HOOK_FILE,
@@ -333,6 +346,62 @@ def cmd_pr(args: argparse.Namespace) -> int:
     url = open_draft_pr(Path(record.worktree), record.branch, record.base)
     print(f'draft PR: {url}')
     return 0
+
+
+def gc_agent_cwds() -> dict[Path, str]:
+    rows = dashboard_rows(
+        default_store(),
+        default_tmux(),
+        scan_agent_processes(),
+    )
+    agents: dict[Path, str] = {}
+    for row in rows:
+        label = f'{row.name} ({row.state.value})'
+        if str(row.cwd) not in {'', '.'}:
+            agents[row.cwd.resolve()] = label
+        if row.record is not None and row.record.worktree:
+            agents[Path(row.record.worktree).resolve()] = label
+    return agents
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    projects = projects_dir()
+    agents = gc_agent_cwds()
+    paths = find_worktrees(projects)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        all_facts = list(
+            pool.map(
+                lambda path: read_facts(path, agents, find_merged_pr),
+                paths,
+            ),
+        )
+    rows = [(facts, pick_action(facts)) for facts in all_facts]
+    if not rows:
+        print(f'no worktrees under {projects}/*{WORKTREES_SUFFIX}/')
+        return 0
+    print(format_table(rows))
+    to_remove = [
+        facts for facts, decision in rows if decision.action == 'remove'
+    ]
+    if not args.yes:
+        print(
+            f'\ndry run: {len(to_remove)} to remove, '
+            f'{len(rows) - len(to_remove)} to skip. '
+            'Remove with: fleet gc --yes',
+        )
+        return 0
+    failed = 0
+    print()
+    for facts in to_remove:
+        try:
+            message = remove(facts, force_branches=args.force_branches)
+        except subprocess.CalledProcessError as error:
+            failed += 1
+            message = f'failed: {stderr_of(error)}'
+        print(f'{facts.repo}/{facts.branch}: {message}')
+    for folder in prune(projects):
+        print(f'removed empty {folder}')
+    return 1 if failed else 0
 
 
 def cmd_cockpit(_args: argparse.Namespace) -> int:
@@ -658,6 +727,30 @@ def build_parser() -> argparse.ArgumentParser:
         help='remove even with uncommitted or unpushed changes',
     )
 
+    gc = sub.add_parser(
+        'gc',
+        help='remove worktrees whose PR is merged (dry run by default)',
+        description=(
+            'Checks every ~/projects/*-worktrees/* dir. A worktree goes when '
+            'its branch has a merged PR on GitHub. Always skipped: dirty '
+            'worktrees, ones a `fleet ls` agent uses, detached HEADs. Prints '
+            'a table and changes nothing unless --yes is given.'
+        ),
+    )
+    gc.add_argument(
+        '--yes',
+        action='store_true',
+        help=(
+            'git worktree remove, then git branch -d in the main clone; '
+            'then prune empty *-worktrees dirs and stale worktree entries'
+        ),
+    )
+    gc.add_argument(
+        '--force-branches',
+        action='store_true',
+        help='with --yes: branch -D when -d refuses (squash-merged PRs)',
+    )
+
     hooks = sub.add_parser(
         'hooks',
         help='global agent hooks, so the dashboard sees every session',
@@ -737,6 +830,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         'work': cmd_work,
         'cockpit': cmd_cockpit,
         'hooks': cmd_hooks,
+        'gc': cmd_gc,
     }
     try:
         if args.command == 'new':
