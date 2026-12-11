@@ -122,6 +122,26 @@ entries that point at an old path or use an older format.
   `"steps": {"done", "total", "note"}` (`null` until the first call). The
   `fleet-crew` mod in skill-tree draws it as a step bar.
 
+## Cleaning up merged worktrees (`fleet gc`)
+
+`fleet rm` and `just ship` remove one worktree at a time. `fleet gc` sweeps
+every `~/projects/*-worktrees/*` and removes the ones whose branch has a
+merged PR (`gh pr list -R dannybrown37/<repo> --head <branch> --state merged`).
+
+```
+ fleet gc                 dry run: table of repo, branch, PR #, remove / skip + reason
+ fleet gc --yes           git worktree remove, then git branch -d in the main clone,
+                          then drop empty *-worktrees dirs and git worktree prune
+ fleet gc --yes --force-branches
+                          branch -D when -d refuses (squash merges), only if the
+                          branch tip is the merged PR's head commit
+```
+
+Always skipped: a worktree a `fleet ls` agent uses, uncommitted or untracked
+files, detached HEAD, no merged PR, or a failed `gh` lookup (e.g. a repo with
+no GitHub remote). Removal never forces: a refused `branch -d` keeps the
+branch and says so.
+
 ## Autopilot (ticket → draft PR, two human gates)
 
 ```
