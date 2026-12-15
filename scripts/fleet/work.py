@@ -140,7 +140,10 @@ def integration_status(
     pass_entry = env.get('FLEET_JIRA_PASS_ENTRY', '')
     token_source = ''
     status_env = env
-    has_env_token = env.get('FLEET_JIRA_TOKEN') or env.get('JIRA_API_KEY')
+    has_env_token = env.get('FLEET_JIRA_TOKEN', '') or env.get(
+        'JIRA_API_KEY',
+        '',
+    )
     if pass_entry and not has_env_token:
         # Status must not decrypt a secret just to say it is configured.
         token_source = f' (token from pass {pass_entry})'

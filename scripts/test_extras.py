@@ -195,7 +195,9 @@ def test_list_colors_name_by_source(
 
     row = next(line for line in result.stdout.splitlines() if 'A tool' in line)
     name = f'{"tool":<12}'
-    colored = f'{SOURCE_COLORS[source]}{name}{RESET}' if source else name
+    colored = (
+        f'{SOURCE_COLORS[source]}{name}{RESET}' if source is not None else name
+    )
     assert row == f'· {colored} A tool'
 
 

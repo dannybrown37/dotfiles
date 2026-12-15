@@ -711,7 +711,7 @@ def test_ship_runs_gh_with_the_token_git_pushes_with(
     expected_token: str,
 ) -> None:
     env['GH_TOKEN'] = 'work-token'  # noqa: S105
-    if origin_url:
+    if origin_url is not None:
         local_origin = git(clone, 'remote', 'get-url', 'origin', env=env)
         git(
             clone,
@@ -1106,7 +1106,7 @@ def test_ship_force_pushes_amended_commit(
 
 
 needs_absorb = pytest.mark.skipif(
-    not shutil.which('git-absorb'),
+    shutil.which('git-absorb') is None,
     reason='git-absorb not installed',
 )
 

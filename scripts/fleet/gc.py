@@ -138,7 +138,8 @@ def read_facts(
 
 
 def stderr_of(failure: subprocess.CalledProcessError) -> str:
-    stderr = failure.stderr if isinstance(failure.stderr, str) else ''
+    raw: object = failure.stderr
+    stderr = raw if isinstance(raw, str) else ''
     last_line = stderr.strip().splitlines()[-1] if stderr.strip() else ''
     last_line = last_line or 'no output'
     if len(last_line) <= REASON_WIDTH:

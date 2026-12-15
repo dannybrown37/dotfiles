@@ -188,7 +188,7 @@ class Review:
         for line in self.text.splitlines():
             match = SUMMARY_LINE.match(line)
             if match:
-                return match.group(1).strip()
+                return str(match.group(1)).strip()
         return ''
 
 
@@ -210,9 +210,11 @@ def checks_state(rollup: Sequence[Mapping[str, str]]) -> ChecksState:
         conclusion = check.get('conclusion') or ''
         if state in FAILING_CONCLUSIONS or conclusion in FAILING_CONCLUSIONS:
             return ChecksState.FAILING
-        if state in {'PENDING', 'EXPECTED'} or (
-            check.get('status') and check.get('status') != 'COMPLETED'
-        ):
+        if state in {'PENDING', 'EXPECTED'} or check.get('status') not in {
+            None,
+            '',
+            'COMPLETED',
+        }:
             pending = True
     return ChecksState.PENDING if pending else ChecksState.PASSING
 
@@ -308,7 +310,7 @@ def parse_review_risk(text: str) -> str:
     for line in text.splitlines():
         match = RISK_LINE.match(line)
         if match:
-            return match.group(1).lower()
+            return str(match.group(1)).lower()
     return ''
 
 

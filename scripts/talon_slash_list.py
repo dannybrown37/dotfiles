@@ -25,7 +25,7 @@ SPOKEN_WORDS = {
 
 
 def spoken_form(name: str) -> str:
-    words = re.split(r'[-_]', name)
+    words = name.replace('_', '-').split('-')
     return ' '.join(SPOKEN_WORDS.get(word, word) for word in words)
 
 

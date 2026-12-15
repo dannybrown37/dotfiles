@@ -22,9 +22,9 @@ MAX_STEP_NOTE = 80
 
 
 def default_state_dir(env: Mapping[str, str] = os.environ) -> Path:
-    if env.get('FLEET_STATE_DIR'):
+    if env.get('FLEET_STATE_DIR', ''):
         return Path(env['FLEET_STATE_DIR'])
-    if env.get('XDG_STATE_HOME'):
+    if env.get('XDG_STATE_HOME', ''):
         return Path(env['XDG_STATE_HOME']) / 'fleet'
     return Path(env.get('HOME', '~')).expanduser() / '.local/state/fleet'
 
@@ -194,7 +194,7 @@ class Store:
     def read_state(self, name: str, launch_id: str = '') -> LiveState | None:
         """With `launch_id`, state written by an earlier launch is ignored."""
         data = read_json(self.state_path(name))
-        live = parse_live_state(data) if data else None
+        live = parse_live_state(data) if data is not None and data else None
         if live is None or (launch_id and live.launch_id != launch_id):
             return None
         return live

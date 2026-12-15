@@ -133,7 +133,7 @@ def replay_command(
 
 
 def autopilot_task(prompt: str | None) -> str:
-    if not prompt:
+    if prompt is None or not prompt:
         msg = 'autopilot needs a task: -p TEXT, --jira KEY, or stdin'
         raise ValueError(msg)
     return autopilot_prompt(prompt)

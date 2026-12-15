@@ -33,7 +33,9 @@ def run_hook(
 
 def read_state(state_dir: Path, name: str) -> dict[str, object]:
     path = state_dir / 'agents' / f'{name}.state.json'
-    return json.loads(path.read_text())
+    data: object = json.loads(path.read_text())
+    assert isinstance(data, dict)
+    return {str(key): value for key, value in data.items()}
 
 
 def test_hook_writes_state_for_fleet_agent(tmp_path: Path) -> None:

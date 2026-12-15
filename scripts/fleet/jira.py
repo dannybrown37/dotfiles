@@ -127,7 +127,7 @@ def jira_config(
     token = (
         env.get('FLEET_JIRA_TOKEN') or env.get('JIRA_API_KEY', '')
     ).strip()
-    if not token and env.get('FLEET_JIRA_PASS_ENTRY'):
+    if not token and env.get('FLEET_JIRA_PASS_ENTRY', ''):
         token = read_pass(env['FLEET_JIRA_PASS_ENTRY'])
     if not token:
         msg = (
@@ -286,7 +286,7 @@ def get_json(config: JiraConfig, url: str) -> str:
             request,
             timeout=REQUEST_TIMEOUT_SECONDS,
         ) as response:
-            return response.read().decode()
+            return str(response.read(), 'utf-8')
     except urllib.error.HTTPError as error:
         msg = f'Jira {error.code} {error.reason} for {url.partition("?")[0]}'
         raise ValueError(msg) from None

@@ -6,7 +6,7 @@ import threading
 import json
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import ClassVar
+from typing import ClassVar, override
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -365,7 +365,8 @@ class FakeJira(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
