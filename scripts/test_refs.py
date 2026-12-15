@@ -13,7 +13,7 @@ EXIT_USAGE = 2
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 needs_glow = pytest.mark.skipif(
-    not shutil.which('glow'),
+    shutil.which('glow') is None,
     reason='glow is an opt-in extra; preview falls back to cat without it',
 )
 

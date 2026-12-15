@@ -58,7 +58,7 @@ def find_agent_ancestor(
         if info is None:
             return None
         ppid, _, start_time, argv = info
-        if agent_kind(argv):
+        if agent_kind(argv) is not None:
             return current, start_time
         if ppid <= 1:
             return None

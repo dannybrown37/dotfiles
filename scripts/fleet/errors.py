@@ -7,7 +7,8 @@ FETCH_ERRORS = (ValueError, OSError, subprocess.SubprocessError)
 
 def describe_error(error: Exception) -> str:
     if isinstance(error, subprocess.CalledProcessError):
-        stderr = error.stderr if isinstance(error.stderr, str) else ''
+        raw: object = error.stderr
+        stderr = raw if isinstance(raw, str) else ''
         return (
             stderr.strip()[:300] or f'{error.cmd[0]} exited {error.returncode}'
         )

@@ -156,11 +156,11 @@ CHECK_RE = re.compile(r'^\s*(✅|❌|⚠️)\s+(\S.*?)\s{2,}(.*)$')
 
 def checks(output: str) -> dict[str, tuple[str, str]]:
     """Map each check's label to its (symbol, detail)."""
-    found = {}
+    found: dict[str, tuple[str, str]] = {}
     for line in output.splitlines():
         match = CHECK_RE.match(line)
         if match:
-            symbol, label, detail = match.groups()
+            symbol, label, detail = map(str, match.groups())
             found[label.strip()] = (symbol, detail.strip())
     return found
 

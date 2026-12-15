@@ -74,10 +74,10 @@ def gh_with_timeout(*args: str) -> str:
 def read_cache(path: Path) -> dict[str, tuple[float, list[OrgRepo]]]:
     """org → (fetched_at, repos); anything malformed is simply absent."""
     data = read_json(path)
-    orgs = data.get('orgs') if data else None
+    orgs = None if data is None else data.get('orgs')
     if not isinstance(orgs, dict):
         return {}
-    cache = {}
+    cache: dict[str, tuple[float, list[OrgRepo]]] = {}
     for org, entry in orgs.items():
         if not isinstance(entry, dict):
             continue

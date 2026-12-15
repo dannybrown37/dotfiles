@@ -44,7 +44,7 @@ def user_profiles(
     windows_username: str | None,
 ) -> list[Path]:
     """Windows profiles to search, most likely first."""
-    if windows_username:
+    if windows_username is not None and windows_username:
         named = users_root / windows_username
         if named.is_dir():
             return [named]
@@ -88,7 +88,7 @@ def resolve_screenshot_dir(
     the most recent screenshot wins, so a stale pre-OneDrive directory
     never shadows the one actually being written to.
     """
-    if override:
+    if override is not None and override:
         directory = Path(override).expanduser()
         if not directory.is_dir():
             message = f'Not a directory: {directory}'

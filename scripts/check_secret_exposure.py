@@ -97,7 +97,9 @@ def read_payload(raw: str) -> dict[str, object]:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    return {str(key): value for key, value in payload.items()}
 
 
 def is_secret_file(path_str: str) -> bool:
@@ -200,7 +202,7 @@ COMMAND_CHECKS = {
 
 def _echoed_secret_var(segment: str) -> str | None:
     for match in VAR_REFERENCE_PATTERN.finditer(segment):
-        name = match.group(1)
+        name = str(match.group(1))
         if SECRET_NAME_PATTERN.search(name):
             return name
     return None
@@ -219,7 +221,11 @@ def _segment_reason(segment: str) -> str | None:
 
     if base in PRINT_COMMANDS:
         name = _echoed_secret_var(segment)
-        return f'echoes ${name}, which looks like a secret' if name else None
+        return (
+            None
+            if name is None
+            else f'echoes ${name}, which looks like a secret'
+        )
 
     if base in FILE_READ_COMMANDS:
         for token in args:
@@ -232,7 +238,7 @@ def detect_bash_risk(command: str) -> str | None:
     """Return a human-readable reason the command is risky, or None."""
     for segment in _command_segments(command):
         reason = _segment_reason(segment)
-        if reason:
+        if reason is not None:
             return reason
     return None
 
@@ -265,7 +271,7 @@ TOOL_CHECKS = {
 
 
 def main(raw_payload: str) -> int:
-    if os.environ.get(SKIP_ENV_VAR):
+    if os.environ.get(SKIP_ENV_VAR, ''):
         return 0
 
     payload = read_payload(raw_payload)

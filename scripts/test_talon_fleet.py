@@ -19,7 +19,9 @@ def load_commands() -> tuple[tuple[str, str, str], ...]:
     assert spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.COMMANDS
+    commands: object = module.COMMANDS
+    assert isinstance(commands, tuple)
+    return tuple((str(a), str(b), str(c)) for a, b, c in commands)
 
 
 def spoken_rules() -> list[str]:

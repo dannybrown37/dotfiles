@@ -31,7 +31,10 @@ class PaneInfo:
 
 class Tmux:
     def __init__(self, socket: str | None = None) -> None:
-        self.base = ['tmux', *(['-L', socket] if socket else [])]
+        self.base = [
+            'tmux',
+            *(['-L', socket] if socket is not None and socket else []),
+        ]
         self.socket_name = socket or 'default'
 
     def run(
@@ -230,7 +233,7 @@ class Tmux:
         `target` is a window id (`@3`) or pane id (`%25`); both select the
         right pane.
         """
-        if os.environ.get('TMUX') and len(self.base) == 1:
+        if os.environ.get('TMUX', '') and len(self.base) == 1:
             return [*self.base, 'switch-client', '-t', target]
         return [
             *self.base,

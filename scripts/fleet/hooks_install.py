@@ -37,7 +37,7 @@ def load_settings(path: Path) -> dict[str, object]:
     if not isinstance(data, dict):
         msg = f'{path} is not a JSON object'
         raise ValueError(msg)  # noqa: TRY004
-    return data
+    return {str(key): value for key, value in data.items()}
 
 
 def is_fleet_entry(entry: object) -> bool:

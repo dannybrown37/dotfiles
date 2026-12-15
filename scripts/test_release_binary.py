@@ -110,7 +110,7 @@ def test_installs_or_upgrades_only_when_needed(
     expected: str,
     downloads: bool,
 ) -> None:
-    if installed:
+    if installed is not None and installed:
         fake_binary(Path(env['RELEASE_BIN_DIR']) / 'tool', installed)
 
     assert install(env, 'tool', URL, *args) == expected
@@ -119,7 +119,7 @@ def test_installs_or_upgrades_only_when_needed(
 
 def release_json(digest: str | None) -> str:
     asset = {'name': 'tool.tar.gz'}
-    if digest:
+    if digest is not None and digest:
         asset['digest'] = digest
     return json.dumps({'assets': [asset, {'name': 'other.zip'}]})
 

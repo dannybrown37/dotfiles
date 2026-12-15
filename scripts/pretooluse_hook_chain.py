@@ -66,7 +66,7 @@ def run_cartoon(raw_payload: str) -> str | None:
 def main(raw_payload: str) -> int:
     run_atuin(raw_payload)
     rewritten = run_cartoon(raw_payload)
-    if rewritten:
+    if rewritten is not None:
         sys.stdout.write(rewritten)
     return 0
 

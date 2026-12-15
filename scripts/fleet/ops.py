@@ -201,7 +201,7 @@ def agent_env(
     if autopilot:
         env['FLEET_AUTOPILOT'] = '1'
         passed += AUTOPILOT_ENV
-    env.update({key: parent[key] for key in passed if parent.get(key)})
+    env.update({key: parent[key] for key in passed if parent.get(key, '')})
     return env
 
 

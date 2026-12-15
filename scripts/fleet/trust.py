@@ -95,7 +95,9 @@ def read_jsonc(path: Path) -> dict[str, object]:
         )
     except ValueError:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): value for key, value in data.items()}
 
 
 def is_within(path: Path, folder: str) -> bool:

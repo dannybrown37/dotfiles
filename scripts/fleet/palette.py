@@ -63,7 +63,7 @@ def parse_pr_url(url: str) -> tuple[str, str, int]:
     if not match:
         msg = f'not a GitHub PR URL: {url}'
         raise ValueError(msg)
-    owner, repo, number = match.groups()
+    owner, repo, number = map(str, match.groups())
     return owner, repo, int(number)
 
 
@@ -91,7 +91,7 @@ def remote_repo(clone: Path) -> str | None:
     for url in REMOTE_URL.findall(config):
         match = REMOTE_REPO.search(url)
         if match:
-            return match.group(1)
+            return str(match.group(1))
     return None
 
 
@@ -100,7 +100,7 @@ def find_local_clone(repos: Sequence[Path], repo: str) -> Path | None:
     wanted = repo.lower()
     for clone in repos:
         found = remote_repo(clone)
-        if found and found.lower() == wanted:
+        if found is not None and found.lower() == wanted:
             return clone
     return None
 
@@ -108,7 +108,9 @@ def find_local_clone(repos: Sequence[Path], repo: str) -> Path | None:
 def cloned_remotes(repos: Sequence[Path]) -> frozenset[str]:
     """owner/repo (lowercased) of each local clone; reads .git/config."""
     return frozenset(
-        found.lower() for clone in repos if (found := remote_repo(clone))
+        found.lower()
+        for clone in repos
+        if (found := remote_repo(clone)) is not None
     )
 
 
@@ -120,7 +122,7 @@ def by_urgency(rows: Sequence[DashboardRow]) -> list[DashboardRow]:
 
 
 def agent_entries(rows: Sequence[DashboardRow]) -> list[PaletteEntry]:
-    entries = []
+    entries: list[PaletteEntry] = []
     for row in by_urgency(rows):
         about = f'{row.kind}, {row.state.value}, {row.where}'
         if row.target:
@@ -154,7 +156,7 @@ def agent_entries(rows: Sequence[DashboardRow]) -> list[PaletteEntry]:
 
 
 def review_entries(ranked: Sequence[RankedReview]) -> list[PaletteEntry]:
-    entries = []
+    entries: list[PaletteEntry] = []
     for row in sorted(ranked, key=lambda r: r.score.score, reverse=True):
         pr = row.pr
         ref = f'{pr.repo}#{pr.number}'
@@ -214,7 +216,7 @@ def alarm_entries(results: Sequence[ProfileAlarms]) -> list[PaletteEntry]:
 
 
 def ticket_entries(tickets: Sequence[Ticket]) -> list[PaletteEntry]:
-    entries = []
+    entries: list[PaletteEntry] = []
     for ticket in tickets:
         about = ' · '.join(
             part
@@ -251,7 +253,7 @@ def mention_entries(mentions: Sequence[Ticket]) -> list[PaletteEntry]:
 
 
 def log_group_entries(groups: Sequence[LogGroup]) -> list[PaletteEntry]:
-    entries = []
+    entries: list[PaletteEntry] = []
     for group in groups:
         entries.append(
             PaletteEntry(
@@ -263,7 +265,7 @@ def log_group_entries(groups: Sequence[LogGroup]) -> list[PaletteEntry]:
             ),
         )
         url = log_group_console_url(group)
-        if url:
+        if url is not None:
             entries.append(
                 PaletteEntry(
                     f'🌐 logs {group.name} ({group.profile.label})',
@@ -279,7 +281,7 @@ def org_repo_entries(
     org_repos: Sequence[OrgRepo],
     cloned: Collection[str],
 ) -> list[PaletteEntry]:
-    entries = []
+    entries: list[PaletteEntry] = []
     for repo in org_repos:
         entries.append(
             PaletteEntry(
@@ -310,8 +312,8 @@ def palette_entries(
     work: WorkItems = WorkItems(),  # noqa: B008  frozen, safe to share
     cloned_repos: Collection[str] = (),
 ) -> list[PaletteEntry]:
-    entries = []
-    if clipboard_pr:
+    entries: list[PaletteEntry] = []
+    if clipboard_pr is not None and clipboard_pr:
         entries.append(
             PaletteEntry(
                 f'🔍 agent review clipboard PR {clipboard_pr.removeprefix("https://github.com/")}',

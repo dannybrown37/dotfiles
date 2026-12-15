@@ -9,9 +9,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, override
 
 from rich.text import Text
 from textual import on, work
@@ -248,6 +247,7 @@ def projects_dir() -> Path:
 class FleetCommands(Provider):
     entries: list[PaletteEntry]
 
+    @override
     async def startup(self) -> None:
         app = self.app
         assert isinstance(app, FleetApp)
@@ -270,8 +270,9 @@ class FleetCommands(Provider):
     def callback(self, entry: PaletteEntry) -> Callable[[], None]:
         app = self.app
         assert isinstance(app, FleetApp)
-        return partial(app.run_palette_entry, entry)
+        return lambda: app.run_palette_entry(entry)
 
+    @override
     async def discover(self) -> Hits:
         for entry in self.entries:
             yield DiscoveryHit(
@@ -280,6 +281,7 @@ class FleetCommands(Provider):
                 help=entry.help,
             )
 
+    @override
     async def search(self, query: str) -> Hits:
         matcher = self.matcher(query)
         for entry in self.entries:
@@ -321,6 +323,7 @@ class NewAgentScreen(ModalScreen[NewAgentForm | None]):
         self.agent_name = name
         self.prompt = prompt
 
+    @override
     def compose(self) -> ComposeResult:
         with Vertical(id='dialog'):
             yield Label('New agent  [dim](ctrl+s start · esc cancel)[/]')
@@ -372,6 +375,7 @@ class SendScreen(ModalScreen[str | None]):
         super().__init__()
         self.agent_name = name
 
+    @override
     def compose(self) -> ComposeResult:
         with Vertical(id='dialog'):
             yield Label(
@@ -397,6 +401,7 @@ class ConfirmScreen(ModalScreen[bool]):
         super().__init__()
         self.question = question
 
+    @override
     def compose(self) -> ComposeResult:
         with Vertical(id='dialog'):
             yield Label(self.question)
@@ -513,6 +518,7 @@ class FleetApp(App[int]):
         # row key -> (shell status, when it started running)
         self.shell_runs: dict[str, tuple[str, float]] = {}
 
+    @override
     def compose(self) -> ComposeResult:
         yield Header()
         with TabbedContent(id='tabs'):
@@ -572,10 +578,11 @@ class FleetApp(App[int]):
     def active_tab(self) -> str:
         return self.query_one('#tabs', TabbedContent).active
 
+    @override
     def check_action(
         self,
         action: str,
-        parameters: tuple[object, ...],  # noqa: ARG002
+        parameters: tuple[object, ...],
     ) -> bool | None:
         if action in self.AGENT_ACTIONS:
             return self.active_tab() == 'agents'
@@ -646,7 +653,7 @@ class FleetApp(App[int]):
         )
         return (
             Text(branch[:30], style='cyan')
-            if branch
+            if branch is not None and branch
             else Text('-', style='dim')
         )
 
@@ -881,7 +888,7 @@ class FleetApp(App[int]):
             return
 
         def send(text: str | None) -> None:
-            if text:
+            if text is not None and text:
                 self.tmux.send_text(row.target, text)
                 self.notify(f'sent to {row.name}')
 
@@ -1006,7 +1013,7 @@ class FleetApp(App[int]):
                 force = True
 
         def answer(yes: bool | None) -> None:  # noqa: FBT001  Textual callback
-            if not yes:
+            if yes is not True:
                 return
             try:
                 kill_agent(

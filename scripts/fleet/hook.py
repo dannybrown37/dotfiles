@@ -26,9 +26,9 @@ def json_string(value: str) -> str:
 
 
 def state_dir() -> str:
-    if os.environ.get('FLEET_STATE_DIR'):
+    if os.environ.get('FLEET_STATE_DIR', ''):
         return os.environ['FLEET_STATE_DIR']
-    if os.environ.get('XDG_STATE_HOME'):
+    if os.environ.get('XDG_STATE_HOME', ''):
         return f'{os.environ["XDG_STATE_HOME"]}/fleet'
     return f'{os.path.expanduser("~")}/.local/state/fleet'  # noqa: PTH111
 
@@ -81,7 +81,10 @@ def announce_commands(
     else:
         return []
     commands = []
-    topic = env.get('FLEET_NTFY_TOPIC') or env.get('PERSONAL_ALERT_TOPIC')
+    topic = env.get('FLEET_NTFY_TOPIC', '') or env.get(
+        'PERSONAL_ALERT_TOPIC',
+        '',
+    )
     if env.get('FLEET_AUTOPILOT') == '1' and topic:
         commands.append(
             [

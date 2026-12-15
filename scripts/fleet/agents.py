@@ -57,7 +57,7 @@ def state_for_event(
 ) -> AgentState | None:
     notification_type = str(payload.get('notification_type') or '')
     state = state_name_for_event(kind, event, notification_type)
-    return AgentState(state) if state else None
+    return None if state is None else AgentState(state)
 
 
 def validate_agent_name(name: str) -> str:

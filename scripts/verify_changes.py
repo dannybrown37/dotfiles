@@ -52,7 +52,9 @@ def read_payload(raw: str) -> dict[str, object]:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict):
+        return {}
+    return {str(key): value for key, value in payload.items()}
 
 
 def staging_hook_ids(config_text: str) -> list[str]:
@@ -160,7 +162,7 @@ def verification_target(
 
 def main(raw_payload: str) -> int:
     payload = read_payload(raw_payload)
-    if payload.get('stop_hook_active') or os.environ.get(DISABLE_ENV_VAR):
+    if payload.get('stop_hook_active') or os.environ.get(DISABLE_ENV_VAR, ''):
         return 0
 
     target = verification_target(payload)

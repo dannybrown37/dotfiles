@@ -96,7 +96,7 @@ def scan_agent_processes(proc_root: Path = PROC) -> list[AgentProcess]:
             continue
         parent = infos.get(info.ppid)
         background = bool(parent and parent.argv[1:2] == ['bg-pty-host'])
-        if parent and agent_kind(parent.argv) and not background:
+        if parent and agent_kind(parent.argv) is not None and not background:
             continue
         try:
             cwd = str((proc_root / str(info.pid) / 'cwd').readlink())
