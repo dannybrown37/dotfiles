@@ -135,5 +135,6 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
+      # Fails if line coverage drops below the floor in pyproject.toml.
       - name: Run scripts tests
-        run: uv run pytest --cov=scripts --cov-report=term-missing scripts/
+        run: uv run pytest --cov --cov-report=term-missing scripts/

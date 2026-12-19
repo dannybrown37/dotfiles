@@ -1,5 +1,7 @@
 """Tests for fleet.radar: ranking review requests and local pre-reviews."""
 
+import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,9 +13,12 @@ from fleet.radar import (
     Review,
     ReviewCache,
     checks_state,
+    fetch_my_prs,
+    fetch_review_requests,
     parse_pull_request,
     parse_review_risk,
     review_command,
+    run_review,
     score_pull_request,
     trim_diff,
 )
@@ -280,3 +285,90 @@ def test_review_cache_paths_are_safe_for_odd_repo_names(
     pr = make_pr(repo='../../etc/passwd')
     cache.put(pr, Review(text='x', agent='claude'))
     assert all(p.parent == tmp_path for p in tmp_path.rglob('*.md'))
+
+
+def write_script(path: Path, body: str) -> Path:
+    path.write_text(f'#!/usr/bin/env bash\n{body}\n')
+    path.chmod(0o755)
+    return path
+
+
+def search_item(number: int, *, draft: bool) -> dict[str, object]:
+    return {
+        'repository': {'nameWithOwner': 'acme/api'},
+        'number': number,
+        'title': f'PR {number}',
+        'author': {'login': 'sam'},
+        'url': f'https://github.com/acme/api/pull/{number}',
+        'isDraft': draft,
+        'createdAt': '2026-11-05T11:00:00Z',
+    }
+
+
+@pytest.fixture
+def gh_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_gh(*args: str) -> str:
+        calls.append(args)
+        if args[0] == 'search':
+            return json.dumps(
+                [search_item(1, draft=False), search_item(2, draft=True)],
+            )
+        number = args[2].rsplit('/', 1)[-1]
+        return json.dumps({'additions': int(number) * 10})
+
+    monkeypatch.setattr('fleet.radar.gh', fake_gh)
+    return calls
+
+
+def test_fetch_review_requests_drops_drafts_and_adds_details(
+    gh_calls: list[tuple[str, ...]],
+) -> None:
+    prs = fetch_review_requests()
+    assert [(pr.number, pr.additions) for pr in prs] == [(1, 10)]
+    assert '--review-requested=@me' in gh_calls[0]
+    assert len(gh_calls) == 2  # noqa: PLR2004
+
+
+def test_fetch_my_prs_keeps_drafts_in_search_order(
+    gh_calls: list[tuple[str, ...]],
+) -> None:
+    prs = fetch_my_prs()
+    assert [(pr.number, pr.is_draft, pr.additions) for pr in prs] == [
+        (1, False, 10),
+        (2, True, 20),
+    ]
+    assert '--author=@me' in gh_calls[0]
+
+
+def test_run_review_sends_the_diff_from_an_empty_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_script(tmp_path / 'gh', 'echo "diff for $3"')
+    monkeypatch.setenv('PATH', str(tmp_path), prepend=':')
+    reviewer = write_script(
+        tmp_path / 'reviewer',
+        'echo "files here: $(ls -A | wc -l)"; cat',
+    )
+    pr = make_pr()
+    review = run_review(pr, 'claude', str(reviewer), '')
+    assert review.agent == 'claude'
+    assert review.text.startswith('files here: 0')
+    assert f'diff for {pr.url}' in review.text
+    assert 'title: Add thing' in review.text
+
+
+def test_run_review_raises_when_the_reviewer_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr('fleet.radar.gh', lambda *_args: 'diff')
+    reviewer = write_script(
+        tmp_path / 'reviewer',
+        'cat > /dev/null; echo "not logged in" >&2; exit 3',
+    )
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        run_review(make_pr(), 'claude', str(reviewer), '')
+    assert error.value.stderr.strip() == 'not logged in'

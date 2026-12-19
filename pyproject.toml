@@ -19,5 +19,17 @@ include = ["scripts"]
 [tool.pytest.ini_options]
 addopts = "-n 6"
 
+[tool.coverage.run]
+# Named folders, not ".": coverage skips untested files in a subfolder without __init__.py.
+source = ["scripts"]
+# Tests covering themselves would hide gaps in the code they test.
+omit = ["scripts/test_*.py", "scripts/conftest.py"]
+
+[tool.coverage.report]
+# Line-coverage floor. Raise it, never lower it.
+fail_under = 88
+# With the default precision of 0, 87.5 rounds up to 88 and passes.
+precision = 2
+
 [tool.ty.rules]
 all = "error"

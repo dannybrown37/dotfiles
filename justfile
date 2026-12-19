@@ -82,7 +82,7 @@ check:
     prek run --all-files
 
 test:
-    uv run --with pytest --with pytest-cov --with pytest-xdist pytest --cov=scripts --cov-report=term-missing "{{root_dir}}/scripts/"
+    uv run --with pytest --with pytest-cov --with pytest-xdist pytest --cov --cov-report=term-missing "{{root_dir}}/scripts/"
     bash "{{root_dir}}/scripts/test_shell_syntax.sh"
 
 ## @just 72 Verification | Audit this machine against every dotfiles dependency (read-only)
