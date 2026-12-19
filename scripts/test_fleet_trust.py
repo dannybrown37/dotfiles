@@ -1,16 +1,25 @@
 """Tests for fleet.trust: answering an agent's folder-trust dialog safely."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from fleet.store import AgentRecord, Store
 from fleet.trust import (
+    MAX_KEYPRESSES,
     SELECTED,
     TrustKey,
+    answer_trust_dialog,
     source_is_trusted,
     trust_dialog_key,
 )
+
+if TYPE_CHECKING:
+    from fleet.tmux import Tmux
 
 WORKTREE = '/home/u/projects/api-worktrees/fix-x'
 
@@ -140,3 +149,83 @@ def test_source_is_trusted_survives_missing_and_corrupt_files(
     assert (
         source_is_trusted(Path('/p'), corrupt, tmp_path / 'missing') is False
     )
+
+
+AGENT = AgentRecord(
+    name='fix-x',
+    kind='claude',
+    repo='/r',
+    worktree=WORKTREE,
+    branch='fix-x',
+    base='main',
+    prompt='p',
+    created_at=1.0,
+    window_id='@9',
+    launch_id='L1',
+)
+
+
+@pytest.fixture
+def answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., tuple[bool, list[str]]]:
+    """Run the dialog loop on scripted screens; the last one repeats."""
+    clock = {'now': 0.0}
+
+    def sleep(seconds: float) -> None:
+        clock['now'] += seconds
+
+    monkeypatch.setattr('fleet.trust.time.monotonic', lambda: clock['now'])
+    monkeypatch.setattr('fleet.trust.time.sleep', sleep)
+
+    def run(
+        screens: list[str],
+        *,
+        hook_fired: bool = False,
+    ) -> tuple[bool, list[str]]:
+        remaining = list(screens)
+        keys: list[str] = []
+
+        def capture(_window_id: str, **_options: object) -> str:
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        def send(*args: str) -> None:
+            assert args[:3] == ('send-keys', '-t', '@9')
+            keys.append(args[3])
+
+        tmux = SimpleNamespace(capture=capture, run=send)
+        store = SimpleNamespace(
+            read_state=lambda *_args: 'working' if hook_fired else None,
+        )
+        answered = answer_trust_dialog(
+            cast('Tmux', tmux),
+            cast('Store', store),
+            AGENT,
+            WORKTREE,
+        )
+        return answered, keys
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ('screens', 'hook_fired', 'expected'),
+    [
+        (
+            ['loading', CLAUDE_DIALOG, CLAUDE_DIALOG_ON_YES],
+            False,
+            (True, ['Down', 'Enter']),
+        ),
+        ([CLAUDE_DIALOG], True, (False, [])),
+        (['never a dialog'], False, (False, [])),
+        ([CLAUDE_DIALOG], False, (False, ['Down'] * (MAX_KEYPRESSES + 1))),
+    ],
+    ids=['moves-then-enters', 'agent-already-runs', 'times-out', 'gives-up'],
+)
+def test_answer_trust_dialog(
+    answer: Callable[..., tuple[bool, list[str]]],
+    screens: list[str],
+    hook_fired: bool,  # noqa: FBT001
+    expected: tuple[bool, list[str]],
+) -> None:
+    assert answer(screens, hook_fired=hook_fired) == expected

@@ -2,6 +2,8 @@
 
 import json
 import subprocess
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from fleet.aws import Alarm, AwsProfile, ProfileAlarms
 from fleet.github_org import OrgRepo
 from fleet.jira import DEFAULT_JQL, JiraConfig, Ticket
 from fleet.ops import SpawnRequest
+from fleet.radar import ChecksState, PullRequest, Review
 from fleet.store import AgentRecord, Store
 from fleet.work import WorkItems
 
@@ -573,3 +576,226 @@ def test_hooks_install_skips_agents_that_are_not_set_up(
         'copilot hooks: off',
     ]
     assert not hook_homes.exists()
+
+
+def test_ls_text_shows_agents_and_how_to_turn_hooks_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr('fleet.cli.claude_hooks_installed', lambda: False)
+    monkeypatch.setattr('fleet.cli.copilot_hooks_installed', lambda: False)
+    save_agent(tmp_path)
+    assert cli.main(['ls']) == 0
+    shown = capsys.readouterr()
+    assert shown.out.split()[:3] == ['gone', 'claude', 'fix-x']
+    assert 'fleet hooks install' in shown.err
+
+
+def test_ls_text_without_agents_says_how_to_start_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(['ls']) == 0
+    assert 'fleet new NAME' in capsys.readouterr().out
+
+
+class RecordingTmux:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.killed: list[str] = []
+
+    def send_text(self, window_id: str, text: str) -> None:
+        self.sent.append((window_id, text))
+
+    def kill_window(self, window_id: str) -> None:
+        self.killed.append(window_id)
+
+    def jump_command(self, window_id: str) -> list[str]:
+        return ['jump', window_id]
+
+
+@pytest.fixture
+def tmux(monkeypatch: pytest.MonkeyPatch) -> RecordingTmux:
+    recording = RecordingTmux()
+    monkeypatch.setattr('fleet.cli.default_tmux', lambda: recording)
+    return recording
+
+
+def test_send_joins_the_words_into_one_message(
+    tmp_path: Path,
+    tmux: RecordingTmux,
+) -> None:
+    save_agent(tmp_path)
+    assert cli.main(['send', 'fix-x', 'run', 'the', 'tests']) == 0
+    assert tmux.sent == [('@99', 'run the tests')]
+
+
+def test_send_without_text_off_tty_sends_nothing(
+    tmp_path: Path,
+    tmux: RecordingTmux,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    save_agent(tmp_path)
+    assert cli.main(['send', 'fix-x']) == 1
+    assert 'missing TEXT' in capsys.readouterr().err
+    assert tmux.sent == []
+
+
+def test_rm_stops_the_agent_and_keeps_its_worktree(
+    tmp_path: Path,
+    tmux: RecordingTmux,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    save_agent(tmp_path)
+    assert cli.main(['rm', 'fix-x']) == 0
+    assert tmux.killed == ['@99']
+    assert Store(tmp_path / 'state').list_records() == []
+    assert 'worktree kept: /w' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('exit_code', [0, 1])
+def test_attach_jumps_to_the_window_and_returns_its_exit_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmux: RecordingTmux,
+    exit_code: int,
+) -> None:
+    save_agent(tmp_path)
+    ran: list[Sequence[str]] = []
+
+    def fake_run(command: Sequence[str]) -> int:
+        ran.append(command)
+        return exit_code
+
+    monkeypatch.setattr('fleet.cli.run_interactive', fake_run)
+    assert cli.main(['attach', 'fix-x']) == exit_code
+    assert ran == [tmux.jump_command('@99')]
+
+
+@pytest.mark.parametrize(
+    ('saved', 'expected'),
+    [
+        ([], 'no agents yet'),
+        (['fix-x', 'fix-y'], 'missing NAME; agents: fix-x, fix-y'),
+    ],
+)
+def test_missing_agent_name_off_tty_lists_the_agents(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    saved: list[str],
+    expected: str,
+) -> None:
+    for name in saved:
+        save_agent(tmp_path, name)
+    assert cli.main(['attach']) == 1
+    assert expected in capsys.readouterr().err
+
+
+@pytest.fixture
+def fzf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two agents and a fake fzf; its stdin lands in the returned file."""
+    save_agent(tmp_path, 'fix-x')
+    save_agent(tmp_path, 'fix-y')
+    offered = tmp_path / 'offered'
+    binary = tmp_path / 'fzf'
+    binary.write_text(
+        '#!/usr/bin/env bash\n'
+        f"cat > '{offered}'\n"
+        'printf "%s" "$FZF_PICKS"\n',
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path), prepend=':')
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    return offered
+
+
+def test_pick_agent_name_uses_the_fzf_choice(
+    fzf: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('FZF_PICKS', 'fix-y')
+    assert cli.pick_agent_name('NAME') == 'fix-y'
+    assert fzf.read_text() == 'fix-x\nfix-y'
+
+
+@pytest.mark.usefixtures('fzf')
+def test_pick_agent_name_fails_when_fzf_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('FZF_PICKS', '')
+    with pytest.raises(ValueError, match='no agent picked'):
+        cli.pick_agent_name('NAME')
+
+
+def make_pr(number: int, **overrides: object) -> PullRequest:
+    fields: dict[str, object] = {
+        'repo': 'acme/api',
+        'number': number,
+        'title': f'PR {number}',
+        'author': 'sam',
+        'is_bot': False,
+        'url': f'https://github.example.test/acme/api/pull/{number}',
+        'is_draft': False,
+        'created_at': datetime.now(UTC),
+        'additions': 1,
+        'deletions': 0,
+        'files': ('docs/a.md',),
+        'head_sha': f'{number}' * 12,
+        'checks': ChecksState.PASSING,
+    }
+    fields.update(overrides)
+    return PullRequest(**fields)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def review_requests(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Two PRs wait on you. Returns the numbers the reviewer was run on."""
+    prs = [make_pr(1), make_pr(2, files=('infra/main.tf',))]
+    reviewed: list[int] = []
+
+    def fake_review(
+        pr: PullRequest,
+        kind: str,
+        _binary: str,
+        _model: str,
+    ) -> Review:
+        reviewed.append(pr.number)
+        text = f'RISK: low\nSUMMARY: looked at {pr.number}'
+        return Review(text=text, agent=kind)
+
+    monkeypatch.setattr('fleet.cli.radar.fetch_review_requests', lambda: prs)
+    monkeypatch.setattr('fleet.cli.radar.run_review', fake_review)
+    return reviewed
+
+
+def test_radar_lists_the_riskier_pr_first(
+    review_requests: list[int],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(['radar']) == 0
+    out = capsys.readouterr().out
+    assert out.index('acme/api#2') < out.index('acme/api#1')
+    assert 'fleet radar --review' in out
+    assert review_requests == []
+
+
+def test_radar_review_runs_once_per_pr_then_reads_the_cache(
+    review_requests: list[int],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(['radar', '--review', '-a', 'claude']) == 0
+    assert 'looked at 1' in capsys.readouterr().out
+    assert cli.main(['radar', '--review', '--json']) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert review_requests == [1, 2]
+    assert [row['summary'] for row in rows] == ['looked at 2', 'looked at 1']
+    assert all(Path(row['review_path']).is_file() for row in rows)
+
+
+def test_radar_without_requests_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr('fleet.cli.radar.fetch_review_requests', list)
+    assert cli.main(['radar']) == 0
+    assert 'no open review requests' in capsys.readouterr().out

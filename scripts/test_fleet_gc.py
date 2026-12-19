@@ -14,6 +14,7 @@ from fleet.gc import (
     MergedPr,
     WorktreeFacts,
     agent_using,
+    find_merged_pr,
     find_worktrees,
     format_table,
     pick_action,
@@ -362,3 +363,30 @@ def test_gc_yes_removes_merged_and_prunes(
     assert 'proj/done: removed worktree and branch' in out
     assert not done.exists()
     assert keep.is_dir()
+
+
+@pytest.mark.parametrize(
+    ('gh_output', 'expected'),
+    [
+        ('[{"number": 5, "headRefOid": "abc"}]', MergedPr(5, 'abc')),
+        ('[]', None),
+        ('', None),
+    ],
+)
+def test_find_merged_pr_reads_gh_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gh_output: str,
+    expected: MergedPr | None,
+) -> None:
+    gh = tmp_path / 'gh'
+    gh.write_text(
+        '#!/usr/bin/env bash\n'
+        f'echo "$*" > \'{tmp_path}/args\'\n'
+        f"printf '%s' '{gh_output}'\n",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path), prepend=':')
+    assert find_merged_pr('proj', 'done') == expected
+    args = (tmp_path / 'args').read_text()
+    assert '-R dannybrown37/proj --head done --state merged' in args
