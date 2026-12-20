@@ -22,6 +22,7 @@ fleet hooks install                    # once: lets fleet see every session's st
 fleet                                  # dashboard (or Alt+W from anywhere on Windows)
 fleet new fix-flaky -p "fix the flaky gwt test"            # Claude, new worktree
 fleet new api-spike -a copilot -C ~/projects/api -b main   # Copilot, explicit repo/base
+fleet attach fix-flaky                 # open it in a pane beside you
 gh issue view 42 --json body -q .body | fleet new issue-42 # task from stdin
 fleet radar --review                   # rank review requests, pre-review the new ones
 ```
@@ -112,6 +113,10 @@ entries that point at an old path or use an older format.
 - **Extra CLI args** go after `--`: `fleet new x -p "go" -- --permission-mode acceptEdits`.
 - An agent that crashes on start keeps its window (`remain-on-exit`), so the
   error stays readable.
+- **`fleet attach NAME`** opens the agent in a new pane of your current tmux
+  window. Close the pane (`prefix x`) when done: the agent keeps running.
+  From inside the `fleet` session it switches to the agent's window, and
+  outside tmux it attaches the terminal. `enter` in the dashboard still jumps.
 - **Step progress**: every non-empty brief gets one line appended asking the
   agent to run `fleet step <done> <total> "<note>"` as it works, spelled with
   `fleet.sh`'s full path since agents' shells lack the `fleet` alias (the stored

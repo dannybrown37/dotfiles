@@ -610,8 +610,8 @@ class RecordingTmux:
     def kill_window(self, window_id: str) -> None:
         self.killed.append(window_id)
 
-    def jump_command(self, window_id: str) -> list[str]:
-        return ['jump', window_id]
+    def attach_command(self, window_id: str) -> list[str]:
+        return ['attach', window_id]
 
 
 @pytest.fixture
@@ -654,7 +654,7 @@ def test_rm_stops_the_agent_and_keeps_its_worktree(
 
 
 @pytest.mark.parametrize('exit_code', [0, 1])
-def test_attach_jumps_to_the_window_and_returns_its_exit_code(
+def test_attach_opens_the_window_and_returns_its_exit_code(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmux: RecordingTmux,
@@ -669,7 +669,7 @@ def test_attach_jumps_to_the_window_and_returns_its_exit_code(
 
     monkeypatch.setattr('fleet.cli.run_interactive', fake_run)
     assert cli.main(['attach', 'fix-x']) == exit_code
-    assert ran == [tmux.jump_command('@99')]
+    assert ran == [tmux.attach_command('@99')]
 
 
 @pytest.mark.parametrize(

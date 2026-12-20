@@ -308,7 +308,7 @@ def cmd_hooks(args: argparse.Namespace) -> int:
 
 def cmd_attach(args: argparse.Namespace) -> int:
     record = find_record(args.name)
-    return run_interactive(default_tmux().jump_command(record.window_id))
+    return run_interactive(default_tmux().attach_command(record.window_id))
 
 
 def cmd_send(args: argparse.Namespace) -> int:
@@ -690,7 +690,15 @@ def build_parser() -> argparse.ArgumentParser:
     step.add_argument('note', nargs='*', metavar='NOTE')
     step.add_argument('--name', help='agent name (default: $FLEET_AGENT)')
 
-    attach = sub.add_parser('attach', help="jump to an agent's tmux window")
+    attach = sub.add_parser(
+        'attach',
+        help='open an agent in a pane beside you',
+        description=(
+            'Inside tmux, opens the agent in a new pane of the current '
+            'window; closing that pane leaves the agent running. Outside '
+            'tmux, attaches this terminal to the agent.'
+        ),
+    )
     attach.add_argument('name', nargs='?', metavar='NAME')
 
     send = sub.add_parser('send', help='type a message into an agent')
