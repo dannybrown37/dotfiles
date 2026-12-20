@@ -56,6 +56,13 @@ def test_list_records_sorted_by_creation(tmp_path: Path) -> None:
     assert [r.name for r in store.list_records()] == ['early', 'late']
 
 
+def test_list_records_breaks_creation_ties_by_name(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    for name in 'hcafdbge':
+        store.save(make_record(name))
+    assert [r.name for r in store.list_records()] == list('abcdefgh')
+
+
 def test_list_records_skips_corrupt_files(tmp_path: Path) -> None:
     store = Store(tmp_path)
     store.save(make_record())
