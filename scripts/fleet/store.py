@@ -148,7 +148,10 @@ class Store:
                 records.append(AgentRecord(**data))
             except TypeError:
                 continue
-        return sorted(records, key=lambda record: record.created_at)
+        return sorted(
+            records,
+            key=lambda record: (record.created_at, record.name),
+        )
 
     def delete(self, name: str) -> None:
         self.record_path(name).unlink(missing_ok=True)
