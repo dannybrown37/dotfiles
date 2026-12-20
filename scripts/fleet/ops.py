@@ -96,6 +96,8 @@ class DashboardRow:
 
 
 IDLE_SHELLS = frozenset({'bash', 'zsh', 'fish', 'sh', 'dash'})
+# `fleet attach` views show another agent; they are not shells.
+NESTED_CLIENT = 'tmux'
 
 
 def sibling_panes(target: str, panes: Sequence[PaneInfo]) -> list[PaneInfo]:
@@ -113,7 +115,7 @@ def sibling_panes(target: str, panes: Sequence[PaneInfo]) -> list[PaneInfo]:
         if pane.window_id == own.window_id
         and pane.pane_id != own_pane
         and not pane.dead
-        and pane.command not in AGENT_KINDS
+        and pane.command not in (*AGENT_KINDS, NESTED_CLIENT)
     ]
 
 

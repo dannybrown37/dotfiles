@@ -1,10 +1,14 @@
 """Thin wrapper over the tmux CLI. Windows are addressed by id (`@12`)."""
 
 import os
+import shlex
 import subprocess
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from fleet.procs import tmux_socket_name
 
 PLACEHOLDER = ('sleep', 'infinity')
 PANE_FORMAT = '\t'.join(
@@ -27,6 +31,11 @@ class PaneInfo:
     dead: bool
     session: str
     command: str = ''
+
+
+def pane_address(session: str, pane: PaneInfo, target: str) -> str:
+    window = f'={session}:{pane.window_id}'
+    return f'{window}.{target}' if target.startswith('%') else window
 
 
 class Tmux:
@@ -157,13 +166,15 @@ class Tmux:
         result = self.run('list-panes', '-a', '-F', PANE_FORMAT, check=False)
         if result.returncode != 0:
             return []
-        panes = []
+        # An open `fleet attach` view lists the agents' panes a second time.
+        panes: dict[str, PaneInfo] = {}
         for line in result.stdout.splitlines():
             window_id, window_name, pane_id, dead, session, command = (
                 line.split('\t')
             )
             is_dead = dead == '1'
-            panes.append(
+            panes.setdefault(
+                pane_id,
                 PaneInfo(
                     window_id,
                     window_name,
@@ -173,7 +184,7 @@ class Tmux:
                     command,
                 ),
             )
-        return panes
+        return list(panes.values())
 
     def panes(self) -> dict[str, PaneInfo]:
         """First pane of every window on the server, keyed by window id."""
@@ -231,8 +242,12 @@ class Tmux:
         """Inside tmux, switch the client; outside, attach.
 
         `target` is a window id (`@3`) or pane id (`%25`); both select the
-        right pane.
+        right pane. An open `fleet attach` view shares the agents' windows,
+        so the target names its session too.
         """
+        pane = self.find_pane(target, self.all_panes())
+        if pane is not None:
+            target = pane_address(pane.session, pane, target)
         if os.environ.get('TMUX', '') and len(self.base) == 1:
             return [*self.base, 'switch-client', '-t', target]
         return [
@@ -249,3 +264,45 @@ class Tmux:
             '-t',
             target,
         ]
+
+    def attach_command(self, target: str) -> list[str]:
+        """Inside tmux, show `target` in a new pane here; outside, attach.
+
+        The pane holds a nested client, not the agent itself, so closing it
+        leaves the agent running. The client gets its own grouped session:
+        sharing the agents' session would switch every other view too.
+        """
+        panes = self.all_panes()
+        agent = self.find_pane(target, panes)
+        if agent is None:
+            msg = 'the agent is no longer running: its tmux window is closed'
+            raise ValueError(msg)
+        here = self.current_pane(panes)
+        if here is None or here.session == agent.session:
+            return self.jump_command(target)
+        view = f'{agent.session}-view-{uuid.uuid4().hex[:8]}'
+        address = pane_address(view, agent, target)
+        server = ['tmux', '-L', self.socket_name]
+        nested = [
+            *('env', '-u', 'TMUX', *server),
+            *('new-session', '-t', f'={agent.session}', '-s', view, ';'),
+            *('set-option', '-t', view, 'destroy-unattached', 'on', ';'),
+            *('set-option', '-t', view, 'status', 'off', ';'),
+            *('select-window', '-t', address, ';'),
+            *('select-pane', '-t', address),
+        ]
+        split = ['split-window', '-h', '-t', here.pane_id]
+        return [*server, *split, shlex.join(nested)]
+
+    @staticmethod
+    def find_pane(target: str, panes: Sequence[PaneInfo]) -> PaneInfo | None:
+        return next(
+            (p for p in panes if target in (p.pane_id, p.window_id)),
+            None,
+        )
+
+    def current_pane(self, panes: Sequence[PaneInfo]) -> PaneInfo | None:
+        if tmux_socket_name(os.environ.get('TMUX', '')) != self.socket_name:
+            return None
+        pane_id = os.environ.get('TMUX_PANE', '')
+        return next((p for p in panes if p.pane_id == pane_id), None)

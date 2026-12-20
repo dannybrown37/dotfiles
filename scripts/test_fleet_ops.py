@@ -26,6 +26,7 @@ from fleet.ops import (
     ensure_dashboard,
     kill_agent,
     resolve_state,
+    sibling_panes,
     spawn_agent,
     with_shell,
 )
@@ -658,3 +659,154 @@ def test_agent_env_passes_announce_settings(
         'FLEET_STATE_DIR': '/s',
         **extra,
     }
+
+
+ATTACH_WAIT_SECONDS = 10
+
+
+def wait_until(check: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + ATTACH_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def sessions(tmux: Tmux, *args: str) -> dict[str, str]:
+    """Session name -> active window id."""
+    result = tmux.run(
+        'list-sessions',
+        *args,
+        '-F',
+        '#{session_name} #{window_id}',
+        check=False,
+    )
+    return dict(line.split() for line in result.stdout.splitlines())
+
+
+def windows_of(tmux: Tmux, session: str) -> set[str]:
+    return {p.window_id for p in tmux.all_panes() if p.session == session}
+
+
+def stand_in(
+    tmux: Tmux,
+    pane_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('TMUX', f'/tmp/tmux-1/{tmux.socket_name},1,0')  # noqa: S108
+    monkeypatch.setenv('TMUX_PANE', pane_id)
+
+
+def test_attach_opens_a_pane_here_and_closing_it_keeps_the_agent(
+    tmux: Tmux,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep = ['sleep', '60']
+    first = tmux.new_window('fleet', 'one', tmp_path, {}, sleep)
+    agent = tmux.new_window('fleet', 'two', tmp_path, {}, sleep)
+    home = tmux.new_window('Session', 'home', tmp_path, {}, sleep)
+    here = tmux.panes()[home].pane_id
+    stand_in(tmux, here, monkeypatch)
+
+    subprocess.run(tmux.attach_command(agent), check=True)  # noqa: S603
+
+    def viewing() -> dict[str, str]:
+        return {
+            name: window
+            for name, window in sessions(tmux).items()
+            if name not in ('fleet', 'Session')
+        }
+
+    assert wait_until(lambda: list(viewing().values()) == [agent])
+    assert sessions(tmux)['fleet'] == first
+    panes = [p for p in tmux.all_panes() if p.window_id == home]
+    assert len(panes) == 2  # noqa: PLR2004
+    ids = [p.pane_id for p in tmux.all_panes()]
+    assert len(ids) == len(set(ids))
+    assert sibling_panes(here, tmux.all_panes()) == []
+
+    view = next(p.pane_id for p in panes if p.pane_id != here)
+    tmux.kill_window(view)
+    assert wait_until(lambda: not viewing())
+    assert windows_of(tmux, 'fleet') == {first, agent}
+
+
+def test_attach_from_the_agents_own_session_jumps(
+    tmux: Tmux,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep = ['sleep', '60']
+    dash = tmux.new_window('fleet', 'dash', tmp_path, {}, sleep)
+    agent = tmux.new_window('fleet', 'one', tmp_path, {}, sleep)
+    stand_in(tmux, tmux.panes()[dash].pane_id, monkeypatch)
+    assert tmux.attach_command(agent) == tmux.jump_command(agent)
+
+
+def test_attach_outside_tmux_attaches_the_terminal(
+    tmux: Tmux,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = tmux.new_window('fleet', 'one', tmp_path, {}, ['sleep', '60'])
+    monkeypatch.delenv('TMUX', raising=False)
+    monkeypatch.delenv('TMUX_PANE', raising=False)
+    assert 'attach-session' in tmux.attach_command(agent)
+
+
+def test_attach_to_a_closed_window_says_so(tmux: Tmux) -> None:
+    with pytest.raises(ValueError, match='no longer running'):
+        tmux.attach_command('@99')
+
+
+def test_attach_focuses_an_agent_that_shares_its_window(
+    tmux: Tmux,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep = ['sleep', '60']
+    dash = tmux.new_window('fleet', 'dash', tmp_path, {}, sleep)
+    agent = tmux.split_pane(dash, tmp_path, {}, sleep)
+    home = tmux.new_window('Session', 'home', tmp_path, {}, sleep)
+    stand_in(tmux, tmux.panes()[home].pane_id, monkeypatch)
+
+    subprocess.run(tmux.attach_command(agent), check=True)  # noqa: S603
+
+    def active_pane() -> str:
+        shown = tmux.run('display-message', '-p', '-t', dash, '#{pane_id}')
+        return shown.stdout.strip()
+
+    assert wait_until(lambda: active_pane() == agent)
+
+
+@pytest.mark.parametrize('split', [False, True])
+def test_jump_names_the_agents_session_not_an_open_view(
+    tmux: Tmux,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    split: bool,  # noqa: FBT001
+) -> None:
+    sleep = ['sleep', '60']
+    window = tmux.new_window('fleet', 'one', tmp_path, {}, sleep)
+    target = tmux.split_pane(window, tmp_path, {}, sleep) if split else window
+    tmux.run('new-session', '-d', '-t', '=fleet', '-s', 'fleet-view-x')
+    monkeypatch.delenv('TMUX', raising=False)
+
+    jump = tmux.jump_command(target)
+
+    for index, arg in enumerate(jump):
+        if arg != '-t':
+            continue
+        resolved = tmux.run(
+            'display-message',
+            '-p',
+            '-t',
+            jump[index + 1],
+            '#{session_name} #{window_id}',
+        )
+        assert jump[index + 1].startswith('=fleet:')
+        assert resolved.stdout.split() == ['fleet', window]
+    if split:
+        assert jump[-1].endswith(target)
