@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# @keep Run by the Claude hook in ~/.claude/settings.json, outside this repo.
 """Chain the atuin and cartoon PreToolUse hooks into one.
 
 Both register as independent PreToolUse entries matching Bash in

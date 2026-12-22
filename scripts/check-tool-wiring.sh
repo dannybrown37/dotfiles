@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# @keep Run by hand after adding a tool.
 
 ##
 ## Verify a tool is fully wired into this dotfiles repo.

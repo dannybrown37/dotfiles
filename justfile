@@ -45,7 +45,7 @@ _komo:
 # assumes.
 
 ## @just 10 Start Here | Full machine setup (apt, bash, cli-tools, python, password-store)
-bootstrap: _apt _bash _cli-tools _python _password-store
+bootstrap: _apt _bash _cli-tools _python _password-store # @keep
 
 ## @just 11 Start Here | Languages, editors, and opt-in tools, with ✓ for installed
 extras *names:
@@ -60,11 +60,11 @@ vscode *names:
     @bash "{{root_dir}}/.vscode/vsc_extensions.sh" {{names}}
 
 ## @just 50 Secrets (requires GPG keys) | Save local secrets to password-store, push to private repo
-secrets-save:
+secrets-save: # @keep
     bash -c "{{root_dir}}/scripts/secrets.sh save"
 
 ## @just 51 Secrets (requires GPG keys) | Pull private repo, load secrets from password-store to local files
-secrets-load:
+secrets-load: # @keep
     bash -c "{{root_dir}}/scripts/secrets.sh load"
 
 ## @just 41 Environment-Specific | Windows-side tools (winget, npm, uv, win32yank, net-rescue, talon), with ✓ for installed
@@ -86,15 +86,15 @@ test:
     bash "{{root_dir}}/scripts/test_shell_syntax.sh"
 
 ## @just 72 Verification | Audit this machine against every dotfiles dependency (read-only)
-audit:
+audit: # @keep
     bash "{{root_dir}}/scripts/dotfiles_audit.sh"
 
 ## @just 73 Verification | Diagnose a refused git push -- credentials, remotes, transport (read-only)
-git-doctor:
+git-doctor: # @keep
     bash "{{root_dir}}/scripts/git_auth_doctor.sh"
 
 ## @just 74 Verification | Diagnose a dead network -- link, IP, gateway, internet, DNS (read-only, works offline)
-net-doctor:
+net-doctor: # @keep
     @DOTFILES_DIR="{{root_dir}}" ON_WINDOWS="${ON_WINDOWS:-${WSL_DISTRO_NAME:+true}}" bash -c 'source "{{root_dir}}/bin/net.sh"; net-doctor'
 
 ## @just 76 Verification | What I use and what to trim, from atuin history: --days N, --unused, --json (read-only)

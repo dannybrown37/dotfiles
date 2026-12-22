@@ -117,7 +117,7 @@ _docker_doctor_engine() {
     return 1
 }
 
-docker-doctor() { # @doc Diagnose why the docker CLI can't reach a daemon (Engine or Desktop) | docker-doctor
+docker-doctor() { # @keep # @doc Diagnose why the docker CLI can't reach a daemon (Engine or Desktop) | docker-doctor
     if _docker_daemon_ready; then
         echo "✅ Daemon is reachable (server $(docker info --format '{{.ServerVersion}}'))."
         return 0
