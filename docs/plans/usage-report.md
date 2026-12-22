@@ -1,6 +1,6 @@
 # Plan: `just usage`, what I use and what I don't
 
-Status: draft for review (2026-12-22). Nothing built yet.
+Status: built (2026-12-22).
 
 ## Goal
 
@@ -92,7 +92,7 @@ against that **history** (what ran).
 - nvim plugins and tmux keys: no log exists; needs an opt-in hook. Decide after the first report.
 - tarn: per-page visit counts, server-side, only for me.
 
-## Questions for Danny
+## Decisions
 
-1. Default window 90 days OK?
-2. Report also lists things in other repos' `justfile`s (tarn, skill-tree), or dotfiles only?
+1. Default window: 90 days.
+2. Dotfiles only; other repos' `justfile`s are not listed.
