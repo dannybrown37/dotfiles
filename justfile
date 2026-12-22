@@ -96,3 +96,7 @@ git-doctor:
 ## @just 74 Verification | Diagnose a dead network -- link, IP, gateway, internet, DNS (read-only, works offline)
 net-doctor:
     @DOTFILES_DIR="{{root_dir}}" ON_WINDOWS="${ON_WINDOWS:-${WSL_DISTRO_NAME:+true}}" bash -c 'source "{{root_dir}}/bin/net.sh"; net-doctor'
+
+## @just 76 Verification | What I use and what to trim, from atuin history: --days N, --unused, --json (read-only)
+usage *args:
+    @"{{root_dir}}/scripts/usage.py" {{args}}

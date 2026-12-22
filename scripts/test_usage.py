@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import time
@@ -472,3 +473,22 @@ def test_100k_rows_join_in_under_a_second(tmp_path: Path) -> None:
 
     assert len(report) == len(items)
     assert elapsed < 1
+
+
+@pytest.mark.parametrize(
+    ('flag', 'expected'),
+    [('--version', r'usage \d+\.\d+\.\d+\n'), ('--help', r'usage: usage .*')],
+)
+def test_info_flags_work_without_history_or_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    expected: str,
+) -> None:
+    monkeypatch.setenv('DOTFILES_ROOT', str(tmp_path / 'none'))
+    monkeypatch.setenv('ATUIN_DB_PATH', str(tmp_path / 'none.db'))
+    with pytest.raises(SystemExit) as stopped:
+        usage.main([flag])
+    assert stopped.value.code == 0
+    assert re.fullmatch(expected, capsys.readouterr().out, re.DOTALL)

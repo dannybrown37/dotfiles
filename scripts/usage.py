@@ -10,6 +10,7 @@ import getpass
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -35,6 +36,8 @@ SCRIPT_FILES = re.compile(r'scripts/(?!test_|conftest\.py|\.)[^/]+$')
 
 # Tests and docs name scripts without running them for me.
 NOT_CALLERS = re.compile(r'.*\.md$|.*\.dirdesc$|scripts/(?:test_|conftest)')
+
+VERSION = '1.0.0'
 
 DEFAULT_DAYS = 90
 SECONDS_PER_DAY = 86_400
@@ -348,6 +351,11 @@ def positive_int(text: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog='usage', description=__doc__)
     parser.add_argument(
+        '--version',
+        action='version',
+        version=f'usage {VERSION}',
+    )
+    parser.add_argument(
         '--days',
         type=positive_int,
         default=DEFAULT_DAYS,
@@ -425,4 +433,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
+    # Let `| head` end the report quietly.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     sys.exit(main())
