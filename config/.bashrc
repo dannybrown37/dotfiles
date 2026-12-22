@@ -93,7 +93,7 @@ fi
 ## GNOME Specific Setup
 ##
 
-if grep -qi 'debian' /etc/os-release 2>/dev/null && [[ "$XDG_CURRENT_DESKTOP" == "GNOME" ]]; then
+if [[ "$XDG_CURRENT_DESKTOP" == "GNOME" ]] && grep -qi 'debian' /etc/os-release 2>/dev/null; then
     . "$DOTFILES_DIR"/config/.gnome
 fi
 
@@ -126,12 +126,14 @@ EZA_COLORS_ARRAY=(
     "package-lock.json=30;40;1"
     "*secrets*=30;40;1"
 )
-export EZA_COLORS="$(tr ' ' ':' <<<"${EZA_COLORS_ARRAY[*]}")"
+EZA_COLORS=$(IFS=':'; echo "${EZA_COLORS_ARRAY[*]}")
+export EZA_COLORS
 
 
 ### Prompt setup is just starship these days ###
 
-eval "$(starship init bash)"
+# Guarded: on Ubuntu a missing command runs a slow package lookup on every shell start.
+command -v starship &>/dev/null && eval "$(starship init bash)"
 
 
 ### Sourcing of various local and third-party tools/configuration ###
@@ -140,7 +142,7 @@ for file in "$DOTFILES_DIR"/bin/*.sh; do
     [[ -f "$file" ]] && source "$file"
 done
 
-touch "${DOTFILES_DIR}/config/.secrets"
+[[ -f "${DOTFILES_DIR}/config/.secrets" ]] || touch "${DOTFILES_DIR}/config/.secrets"
 . "${DOTFILES_DIR}/config/.secrets"
 
 [[ -f ~/.git-completion.bash ]] && . "$HOME/.git-completion.bash"
@@ -148,7 +150,7 @@ touch "${DOTFILES_DIR}/config/.secrets"
 . "$DOTFILES_DIR"/config/.bash_aliases
 
 bind -f "${HOME}/.inputrc"
-[[ -f "/home/danny/.deno/env" ]] && . "$HOME/.deno/env"
+[[ -f "$HOME/.deno/env" ]] && . "$HOME/.deno/env"
 [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
 export GOROOT="/usr/local/go"
@@ -166,7 +168,19 @@ if [[ -f "$HOME/.atuin/bin/env" ]]; then
 fi
 
 # Remove duplicates from $PATH and then export. Do not export PATH anywhere else!
-PATH=$(echo "$PATH" | tr ':' '\n' | awk '!x[$0]++' | tr '\n' ':')
+# Empty entries go too: bash reads one as the current directory.
+_dedupe_path() {
+    local entry deduped=":"
+    local -a entries
+    IFS=':' read -ra entries <<<"$PATH"
+    for entry in "${entries[@]}"; do
+        [[ -n "$entry" && "$deduped" != *":$entry:"* ]] && deduped+="$entry:"
+    done
+    deduped="${deduped#:}"
+    PATH="${deduped%:}"
+}
+_dedupe_path
+unset -f _dedupe_path
 export PATH
 
 
