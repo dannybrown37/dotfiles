@@ -39,6 +39,7 @@ Verification:
   git-doctor      Diagnose a refused git push -- credentials, remotes, transport (read-only)
   net-doctor      Diagnose a dead network -- link, IP, gateway, internet, DNS (read-only, works offline)
   bench-shell     Benchmark interactive shell startup time
+  usage           What I use and what to trim, from atuin history: --days N, --unused, --json (read-only)
 ```
 
 <!-- make:end -->

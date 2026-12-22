@@ -2,7 +2,7 @@
 
 alias awsconfig='nvim ~/.aws/config'  # @doc Edit AWS config file in Neovim
 alias bl='backlog'  # @doc Alias for backlog command from skill-tree
-alias cb='tee >(~/projects/dotfiles/scripts/tmux-copy-to-clipboard.sh)' # @doc Copy stdin to clipboard. <command> | cb
+alias cb='tee >(~/projects/dotfiles/scripts/tmux-copy-to-clipboard.sh)' # @keep # @doc Copy stdin to clipboard. <command> | cb
 alias dotaudit='. ~/projects/dotfiles/scripts/dotfiles_audit.sh'  # @doc Audit system for dotfile setup compliance
 alias du='du -h | sort -h'  # @doc Disk usage sorted and human-readable
 alias pcb='~/projects/dotfiles/scripts/tmux-paste-from-clipboard.sh' # @doc Print clipboard contents
@@ -21,7 +21,7 @@ vsi() { # @doc Fuzzy find files and open in Neovim (git-aware)
 alias praf='prek run --all-files'
 
 alias lg='lazygit'  # @doc Open lazygit TUI
-alias gitdoctor='~/projects/dotfiles/scripts/git_auth_doctor.sh'  # @doc Diagnose why a GitHub push is refused (HTTPS chain or SSH): gitdoctor [repo-dir]
+alias gitdoctor='~/projects/dotfiles/scripts/git_auth_doctor.sh'  # @keep # @doc Diagnose why a GitHub push is refused (HTTPS chain or SSH): gitdoctor [repo-dir]
 
 alias fleet='"${DOTFILES_DIR}/scripts/fleet.sh"'  # @doc Parallel Claude/Copilot agents in worktrees + review radar (bare: dashboard) | fleet new NAME -p "task", fleet new --jira KEY [--autopilot], fleet pr NAME, fleet radar --review, fleet work, fleet cockpit, fleet gc [--yes]
 alias screenshot='~/projects/dotfiles/scripts/screenshot.sh'  # @doc Take a Windows screenshot from WSL, or find existing ones: screenshot, screenshot open, screenshot latest, screenshot pick, screenshot move [dest]
@@ -61,7 +61,7 @@ if command -v batcat &>/dev/null; then
 fi
 
 # dotfiles
-alias idf='sudo apt upgrade && sudo apt install -y curl && curl -s https://raw.githubusercontent.com/dannybrown37/dotfiles/main/bootstrap.sh | bash'
+alias idf='sudo apt upgrade && sudo apt install -y curl && curl -s https://raw.githubusercontent.com/dannybrown37/dotfiles/main/bootstrap.sh | bash'  # @keep
 alias cdf='code ~/projects/dotfiles'  # @doc Code Dot Files: Open the dotfiles repo in VSCode
 
 # npm

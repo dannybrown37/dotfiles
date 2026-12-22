@@ -30,7 +30,7 @@ _net_windows_doctor() {
     echo "Windows all ✅ but WSL still failing?  →  fix: wsl.exe --shutdown, then reopen the terminal"
 }
 
-net-doctor() { # @doc Diagnose a dead network in order (link, IP, gateway, internet, DNS) and print each fix | net-doctor
+net-doctor() { # @keep # @doc Diagnose a dead network in order (link, IP, gateway, internet, DNS) and print each fix | net-doctor
     local resolv_conf="${NET_DOCTOR_RESOLV_CONF:-/etc/resolv.conf}"
     local internet_ip="1.1.1.1" windows_dns="dns-set <dns-server-ip>, e.g. the gateway"
     local route gateway iface address nameservers problems=0 internet_up=""
@@ -115,6 +115,6 @@ net-doctor() { # @doc Diagnose a dead network in order (link, IP, gateway, inter
     return 1
 }
 
-rescue() { # @doc Offline cheat sheet: network recovery, Hyper-V console, restarting WSL | rescue
+rescue() { # @keep # @doc Offline cheat sheet: network recovery, Hyper-V console, restarting WSL | rescue
     cat "${DOTFILES_DIR:-$HOME/projects/dotfiles}/windows/net-rescue.md"
 }
