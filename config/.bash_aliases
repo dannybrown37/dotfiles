@@ -100,8 +100,10 @@ alias gds='git diff --staged'
 alias gitwf='refs git-workflow' # @doc Show the git workflow cheat sheet (git start / ship / done)
 alias gcm='git checkout main'
 alias gco='git checkout'
-__git_complete gco _git_checkout
-__git_complete gcb _git_checkout
+if declare -F __git_complete >/dev/null; then
+    __git_complete gco _git_checkout
+    __git_complete gcb _git_checkout
+fi
 alias gcr='git commit --amend --no-edit'
 alias gcuemail='git config --global user.email "dannybrown37@gmail.com"'
 alias gcuname='git config --global user.name "Danny Brown"'
