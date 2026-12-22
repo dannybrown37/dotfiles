@@ -1,7 +1,11 @@
 """Tests for scripts/usage.py, the `just usage` report."""
 
+import json
+import os
 import sqlite3
 import subprocess
+import time
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -113,11 +117,12 @@ def test_untracked_files_are_never_read(tmp_path: Path) -> None:
 SECRET = 'hunter2-fake-token'  # noqa: S105
 DAY = 86_400
 NOW = 1_800_000_000
+USAGE_ERROR = 2
 
 
 def make_db(
     path: Path,
-    rows: list[tuple[int, str | bytes, str, str | None]],
+    rows: Sequence[tuple[int, str | bytes, str, str | None]],
 ) -> Path:
     """An atuin history DB from (age in days, command, cwd, author) rows."""
     connection = sqlite3.connect(path)
@@ -225,3 +230,245 @@ def test_missing_history_is_not_created(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.OperationalError):
         usage.connect_read_only(db).execute('select 1 from history')
     assert not db.exists()
+
+
+@pytest.mark.parametrize(
+    ('path', 'text', 'item', 'expected'),
+    [
+        (
+            'config/.bash_aliases',
+            'alias fleet=\'"${DOTFILES_DIR}/scripts/x.sh"\'  # @doc Agents',
+            Item('script', 'x.sh'),
+            'fleet',
+        ),
+        (
+            'config/.bash_aliases',
+            "alias url='open_url --new'",
+            Item('fn', 'open_url'),
+            'url',
+        ),
+        (
+            'config/.bash_aliases',
+            "alias ls='ls'",
+            Item('alias', 'ls'),
+            None,
+        ),
+        (
+            'bin/clip.sh',
+            '    bash scripts/x.sh',
+            Item('script', 'x.sh'),
+            'clip.sh',
+        ),
+        ('bin/clip.sh', '# see scripts/x.sh', Item('script', 'x.sh'), None),
+        (
+            'bin/clip.sh',
+            'run test_x.sh x.sh.bak',
+            Item('script', 'x.sh'),
+            None,
+        ),
+        ('scripts/x.sh', 'echo "x.sh 1.0"', Item('script', 'x.sh'), None),
+        ('scripts/test_x.py', "run('x.sh')", Item('script', 'x.sh'), None),
+        ('README.md', 'Run x.sh', Item('script', 'x.sh'), None),
+        (
+            'justfile',
+            'audit *a:\n    bash "scripts/x.sh"',
+            Item('script', 'x.sh'),
+            'just audit',
+        ),
+        ('justfile', 'qa: check test', Item('recipe', 'test'), 'just qa'),
+        ('justfile', 'qa: check # test', Item('recipe', 'test'), None),
+    ],
+)
+def test_find_callers(
+    path: str,
+    text: str,
+    item: Item,
+    expected: str | None,
+) -> None:
+    assert usage.find_callers([item], {path: text}).get(item) == expected
+
+
+def test_alias_caller_beats_file_caller() -> None:
+    item = Item('script', 'x.sh')
+    files = {'bin/a.sh': 'x.sh', 'config/.bash_aliases': "alias x='./x.sh'"}
+    assert usage.find_callers([item], files) == {item: 'x'}
+
+
+@pytest.mark.parametrize(
+    ('uses', 'keep', 'via', 'expected'),
+    [
+        (0, False, None, 'trim?'),
+        (0, False, 'fleet', ''),
+        (0, True, None, 'keep'),
+        (1, False, None, 'rare'),
+        (2, True, None, 'keep'),
+        (3, False, None, ''),
+        (3, True, None, ''),
+    ],
+)
+def test_flag(
+    uses: int,
+    keep: bool,  # noqa: FBT001
+    via: str | None,
+    expected: str,
+) -> None:
+    row = usage.Row(Item('fn', 'x', keep), uses, None, via)
+    assert row.flag == expected
+
+
+@pytest.mark.parametrize(
+    ('uses', 'last_used', 'via', 'expected'),
+    [
+        (0, None, None, 'never'),
+        (0, None, 'lg', 'via lg'),
+        (0, NOW - DAY, 'lg', f'{usage.day(NOW - DAY)}, via lg'),
+        (4, NOW, 'lg', 'today'),
+    ],
+)
+def test_last_used_text(
+    uses: int,
+    last_used: int | None,
+    via: str | None,
+    expected: str,
+) -> None:
+    row = usage.Row(Item('fn', 'lazygit'), uses, last_used, via)
+    assert usage.last_used_text(row, usage.day(NOW)) == expected
+
+
+@pytest.fixture
+def dotfiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A small dotfiles repo, a history DB full of secrets, a stand-in just."""
+    root = tmp_path / 'dotfiles'
+    for name, text in {
+        'config/.bash_aliases': "alias gs='git status'\nalias old='x'\n",
+        'bin/net.sh': 'rescue() { # @keep # @doc Offline help\n',
+        'scripts/lonely.sh': '#!/usr/bin/env bash\n',
+        'justfile': 'qa:\n    true\n',
+    }.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    for command in (['init', '-q'], ['add', '.']):
+        subprocess.run(['git', '-C', str(root), *command], check=True)  # noqa: S603, S607
+
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    just = fake_bin / 'just'
+    just.write_text('#!/bin/sh\necho qa\n')
+    just.chmod(0o755)
+
+    db = make_db(
+        tmp_path / 'h.db',
+        [
+            (200, f'old --token {SECRET}', '/', 'me'),
+            (3, f'TOKEN={SECRET} gs', '/', 'me'),
+            (2, f'gs {SECRET}', f'/{SECRET}', 'me'),
+            (1, f'just qa {SECRET}', str(root), 'me'),
+            (0, f'{SECRET} oops', '/', 'me'),
+            (0, f'just {SECRET}', str(root), 'me'),
+        ],
+    )
+    monkeypatch.setenv('DOTFILES_ROOT', str(root))
+    monkeypatch.setenv('ATUIN_DB_PATH', str(db))
+    monkeypatch.setenv('USER', 'me')
+    monkeypatch.setenv('PATH', f'{fake_bin}:{os.environ["PATH"]}')
+    monkeypatch.setattr(usage.time, 'time', lambda: float(NOW))
+    return root
+
+
+@pytest.mark.usefixtures('dotfiles')
+@pytest.mark.parametrize(
+    'args',
+    [[], ['--json'], ['--unused'], ['--days', '365'], ['--json', '--unused']],
+)
+def test_secret_arguments_never_reach_the_output(
+    args: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert usage.main(args) == 0
+    captured = capsys.readouterr()
+    assert 'rescue' in captured.out
+    assert SECRET not in captured.out + captured.err
+
+
+@pytest.mark.usefixtures('dotfiles')
+def test_table_joins_counts_and_flags(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert usage.main([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    old = usage.day(NOW - 200 * DAY)
+    assert old in lines[0]
+    assert [line.split() for line in lines[3:]] == [
+        ['kind', 'name', 'uses', 'last', 'used', 'flag'],
+        ['alias', 'gs', '1', usage.day(NOW - 2 * DAY), 'rare'],
+        ['recipe', 'qa', '1', usage.day(NOW - DAY), 'rare'],
+        ['alias', 'old', '0', old, 'trim?'],
+        ['fn', 'rescue', '0', 'never', 'keep'],
+        ['script', 'lonely.sh', '0', 'never', 'trim?'],
+    ]
+
+
+@pytest.mark.usefixtures('dotfiles')
+def test_json_unused(capsys: pytest.CaptureFixture[str]) -> None:
+    days = '30'
+    assert usage.main(['--json', '--unused', '--days', days]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['days'] == int(days)
+    assert report['oldest'] == usage.day(NOW - 200 * DAY)
+    assert report['items'][0] == {
+        'kind': 'alias',
+        'name': 'old',
+        'uses': 0,
+        'last_used': usage.day(NOW - 200 * DAY),
+        'via': None,
+        'flag': 'trim?',
+    }
+    assert [i['name'] for i in report['items']] == [
+        'old',
+        'rescue',
+        'lonely.sh',
+    ]
+
+
+@pytest.mark.usefixtures('dotfiles')
+@pytest.mark.parametrize('days', ['0', '-1', 'x'])
+def test_bad_days_is_a_usage_error(days: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        usage.main(['--days', days])
+    assert error.value.code == USAGE_ERROR
+
+
+@pytest.mark.usefixtures('dotfiles')
+def test_missing_history_is_a_plain_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv('ATUIN_DB_PATH', str(tmp_path / 'none.db'))
+    assert usage.main([]) == 1
+    assert 'atuin history' in capsys.readouterr().err
+
+
+def test_100k_rows_join_in_under_a_second(tmp_path: Path) -> None:
+    rows = [
+        (n % 300, f'cmd{n % 500} --flag {n}', '/', 'me')
+        for n in range(100_000)
+    ]
+    db = make_db(tmp_path / 'h.db', rows)
+    files = {
+        'config/.bash_aliases': '\n'.join(
+            f"alias cmd{n}='x'" for n in range(500)
+        ),
+    }
+
+    start = time.perf_counter()
+    items = usage.inventory(files, '')
+    report = usage.build_rows(
+        items,
+        read(db),
+        usage.find_callers(items, files),
+    )
+    elapsed = time.perf_counter() - start
+
+    assert len(report) == len(items)
+    assert elapsed < 1
