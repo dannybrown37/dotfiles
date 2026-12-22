@@ -1,6 +1,8 @@
 """Tests for scripts/usage.py, the `just usage` report."""
 
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -106,3 +108,120 @@ def test_untracked_files_are_never_read(tmp_path: Path) -> None:
         check=True,
     )
     assert usage.tracked_files(tmp_path) == {'tracked': 'ok'}
+
+
+SECRET = 'hunter2-fake-token'  # noqa: S105
+DAY = 86_400
+NOW = 1_800_000_000
+
+
+def make_db(
+    path: Path,
+    rows: list[tuple[int, str | bytes, str, str | None]],
+) -> Path:
+    """An atuin history DB from (age in days, command, cwd, author) rows."""
+    connection = sqlite3.connect(path)
+    connection.execute(
+        'create table history (timestamp integer, command text, cwd text,'
+        ' hostname text, author text, deleted_at integer)',
+    )
+    connection.executemany(
+        "insert into history values (?, cast(? as text), ?, 'pc:me', ?, null)",
+        [
+            ((NOW - age * DAY) * 1_000_000_000, command, cwd, author)
+            for age, command, cwd, author in rows
+        ],
+    )
+    connection.commit()
+    connection.close()
+    return path
+
+
+def read(db: Path, days: int = 90) -> usage.History:
+    return usage.read_history(
+        db,
+        author='me',
+        repo=Path('/p/dotfiles'),
+        since=NOW - days * DAY,
+    )
+
+
+@pytest.mark.parametrize(
+    ('command', 'cwd', 'author', 'expected'),
+    [
+        ('gs', '/', 'me', {('word', 'gs'): 1}),
+        ('gs --short', '/', 'me', {('word', 'gs'): 1}),
+        ('  ~/p/scripts/fleet.sh ls', '/', 'me', {('word', 'fleet.sh'): 1}),
+        ('gs', '/', 'claude-code', {}),
+        ('gs', '/', None, {('word', 'gs'): 1}),
+        ('', '/', 'me', {}),
+        (
+            'just qa x',
+            '/p/dotfiles/scripts',
+            'me',
+            {('word', 'just'): 1, ('recipe', 'qa'): 1},
+        ),
+        (
+            'just',
+            '/p/dotfiles-worktrees/topic',
+            'me',
+            {('word', 'just'): 1, ('recipe', 'default'): 1},
+        ),
+        ('just qa', '/p/dotfiles-other', 'me', {('word', 'just'): 1}),
+        ('just qa', '/p/tarn', 'me', {('word', 'just'): 1}),
+    ],
+)
+def test_read_history_counts(
+    tmp_path: Path,
+    command: str,
+    cwd: str,
+    author: str | None,
+    expected: dict[tuple[str, str], int],
+) -> None:
+    db = make_db(tmp_path / 'h.db', [(1, command, cwd, author)])
+    assert read(db).uses == expected
+
+
+def test_old_rows_set_last_used_but_not_uses(tmp_path: Path) -> None:
+    db = make_db(
+        tmp_path / 'h.db',
+        [(200, 'gs', '/', 'me'), (100, 'gs', '/', 'me'), (2, 'ga', '/', 'me')],
+    )
+    history = read(db)
+    assert history.uses == {('word', 'ga'): 1}
+    assert history.last_used[('word', 'gs')] == NOW - 100 * DAY
+    assert history.oldest == NOW - 200 * DAY
+
+
+def test_history_drops_arguments(tmp_path: Path) -> None:
+    db = make_db(
+        tmp_path / 'h.db',
+        [
+            (1, f'curl -H {SECRET} https://x', '/', 'me'),
+            (1, f'just qa {SECRET}', f'/p/dotfiles/{SECRET}', 'me'),
+            (1, f'gs\n{SECRET}', '/', 'me'),
+        ],
+    )
+    assert SECRET not in repr(read(db))
+
+
+def test_undecodable_command_does_not_raise(tmp_path: Path) -> None:
+    """sqlite3's own decode error quotes the whole command, arguments too."""
+    row = (1, f'gs {SECRET} '.encode() + b'\xff', '/', 'me')
+    assert read(make_db(tmp_path / 'h.db', [row])).uses == {('word', 'gs'): 1}
+
+
+def test_history_is_opened_read_only(tmp_path: Path) -> None:
+    db = make_db(tmp_path / 'h.db', [])
+    with (
+        closing(usage.connect_read_only(db)) as connection,
+        pytest.raises(sqlite3.OperationalError, match='readonly'),
+    ):
+        connection.execute('delete from history')
+
+
+def test_missing_history_is_not_created(tmp_path: Path) -> None:
+    db = tmp_path / 'none.db'
+    with pytest.raises(sqlite3.OperationalError):
+        usage.connect_read_only(db).execute('select 1 from history')
+    assert not db.exists()

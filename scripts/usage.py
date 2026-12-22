@@ -7,9 +7,12 @@
 
 import os
 import re
+import sqlite3
 import subprocess
+from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 ALIAS = re.compile(r'^\s*alias\s+([\w.:-]+)=')
@@ -98,6 +101,60 @@ def inventory(files: dict[str, str], recipe_summary: str) -> list[Item]:
             items.append(parse_script(path.removeprefix('scripts/'), text))
     items += parse_recipes(recipe_summary, files.get('justfile', ''))
     return dedupe(items)
+
+
+@dataclass
+class History:
+    """Names I typed. Arguments are dropped as each row is read."""
+
+    uses: Counter[tuple[str, str]] = field(default_factory=Counter)
+    last_used: dict[tuple[str, str], int] = field(default_factory=dict)
+    oldest: int | None = None
+
+
+def connect_read_only(db: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(f'{db.absolute().as_uri()}?mode=ro', uri=True)
+    # The default decoder's error message quotes the whole command.
+    connection.text_factory = lambda raw: raw.decode(errors='replace')
+    return connection
+
+
+def names_in(command: str, *, in_repo: bool) -> list[tuple[str, str]]:
+    """The first word's basename, plus the recipe name for `just`."""
+    words = command.split(maxsplit=2)[:2]
+    if not words:
+        return []
+    names = [('word', words[0].rsplit('/', 1)[-1])]
+    if words[0] == 'just' and in_repo:
+        names.append(('recipe', words[1] if len(words) > 1 else 'default'))
+    return names
+
+
+def read_history(db: Path, author: str, repo: Path, since: float) -> History:
+    """Count what `author` typed since `since`; last use covers all history.
+
+    Rows from before atuin had authors carry the user in the hostname, which
+    is also how `atuin history list` (and so `mystats`) fills the gap.
+    """
+    history = History()
+    repo_dirs = (f'{repo}/', f'{repo}-worktrees/')
+    with closing(connect_read_only(db)) as connection:
+        rows = connection.execute(
+            'select timestamp / 1000000000, command, cwd from history'
+            ' where deleted_at is null and (author = :author or'
+            " (author is null and hostname like '%:' || :author))"
+            ' order by timestamp',
+            {'author': author},
+        )
+        for timestamp, command, cwd in rows:
+            if history.oldest is None:
+                history.oldest = timestamp
+            in_repo = f'{cwd}/'.startswith(repo_dirs)
+            for name in names_in(command, in_repo=in_repo):
+                history.last_used[name] = timestamp
+                if timestamp >= since:
+                    history.uses[name] += 1
+    return history
 
 
 def repo_root() -> Path:
