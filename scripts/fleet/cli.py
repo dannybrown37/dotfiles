@@ -741,8 +741,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             'Checks every ~/projects/*-worktrees/* dir. A worktree goes when '
             'its branch has a merged PR on GitHub. Always skipped: dirty '
-            'worktrees, ones a `fleet ls` agent uses, detached HEADs. Prints '
-            'a table and changes nothing unless --yes is given.'
+            'worktrees, ones a `fleet ls` agent uses, detached HEADs, '
+            'branches with commits newer than the PR. Prints a table and '
+            'changes nothing unless --yes is given.'
         ),
     )
     gc.add_argument(
