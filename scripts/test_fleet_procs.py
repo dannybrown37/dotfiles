@@ -4,8 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from fleet.proclite import agent_kind, find_agent_ancestor
-from fleet.procs import AgentProcess, scan_agent_processes
+from fleet.proclite import agent_kind, find_agent_ancestor, read_proc
+from fleet.procs import (
+    AgentProcess,
+    boot_time,
+    process_started_at,
+    scan_agent_processes,
+)
 
 
 def fake_process(
@@ -171,3 +176,53 @@ def test_find_agent_ancestor_none_outside_an_agent(tmp_path: Path) -> None:
     fake_process(tmp_path, 20, ['bash'])
     fake_process(tmp_path, 30, ['python3'], ppid=20)
     assert find_agent_ancestor(30, str(tmp_path)) is None
+
+
+def test_find_agent_ancestor_stops_at_init_and_at_the_depth_limit(
+    tmp_path: Path,
+) -> None:
+    fake_process(tmp_path, 10, ['claude'])
+    for pid in range(11, 15):
+        fake_process(tmp_path, pid, ['bash'], ppid=pid - 1)
+    root = str(tmp_path)
+    assert find_agent_ancestor(14, root, max_depth=5) == (10, 1000)
+    assert find_agent_ancestor(14, root, max_depth=4) is None
+    assert find_agent_ancestor(99, root) is None
+
+
+def test_read_proc_ignores_a_cut_off_stat_file(tmp_path: Path) -> None:
+    fake_process(tmp_path, 10, ['claude'])
+    (tmp_path / '10' / 'stat').write_text('10 (claude) S 1 0')
+    assert read_proc(str(tmp_path), 10) is None
+
+
+def test_scan_without_readable_environ_or_cwd(tmp_path: Path) -> None:
+    fake_process(tmp_path, 10, ['claude'], env=TMUX_ENV)
+    (tmp_path / '10' / 'environ').unlink()
+    fake_process(tmp_path, 11, ['copilot'])
+    (tmp_path / '11' / 'cwd').unlink()
+    [process] = scan_agent_processes(tmp_path)
+    assert (process.pid, process.tmux_pane) == (10, '')
+
+
+@pytest.mark.parametrize(
+    ('stat', 'expected'),
+    [
+        ('cpu 1 2\nbtime 1700000000\n', 1_700_000_000.0),
+        ('cpu 1 2\n', 0.0),
+        (None, 0.0),
+    ],
+)
+def test_boot_time(tmp_path: Path, stat: str | None, expected: float) -> None:
+    if stat is not None:
+        (tmp_path / 'stat').write_text(stat)
+    assert boot_time(tmp_path) == expected
+
+
+def test_process_started_at_adds_clock_ticks_to_boot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / 'stat').write_text('btime 1000\n')
+    monkeypatch.setattr('fleet.procs.os.sysconf', lambda _name: 100)
+    assert process_started_at(250, tmp_path) == 1002.5  # noqa: PLR2004

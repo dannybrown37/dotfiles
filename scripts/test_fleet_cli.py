@@ -1,6 +1,7 @@
 """Tests for fleet.cli argument handling. Launching is in test_fleet_ops."""
 
 import json
+import runpy
 import subprocess
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fleet import VERSION, cli
-from fleet.aws import Alarm, AwsProfile, ProfileAlarms
+from fleet.aws import Alarm, AwsProfile, LogGroup, ProfileAlarms
 from fleet.github_org import OrgRepo
 from fleet.jira import DEFAULT_JQL, JiraConfig, Ticket
 from fleet.ops import SpawnRequest
@@ -799,3 +800,214 @@ def test_radar_without_requests_says_so(
     monkeypatch.setattr('fleet.cli.radar.fetch_review_requests', list)
     assert cli.main(['radar']) == 0
     assert 'no open review requests' in capsys.readouterr().out
+
+
+def test_python_dash_m_fleet_runs_the_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr('sys.argv', ['fleet', 'send', 'nobody', 'hi'])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module('fleet', run_name='__main__')
+    assert exit_info.value.code == 1
+    assert "no agent named 'nobody'" in capsys.readouterr().err
+
+
+def test_bare_run_on_a_tty_opens_the_dashboard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+    monkeypatch.setattr('fleet.tui.run_dashboard', lambda: 7)
+    assert cli.main([]) == 7  # noqa: PLR2004
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the user types at each prompt, in order."""
+    typed: list[str] = []
+    monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda _text: typed.pop(0))
+    return typed
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[SpawnRequest]:
+    requests: list[SpawnRequest] = []
+
+    def fake_spawn(
+        _store: object,
+        _tmux: object,
+        request: SpawnRequest,
+    ) -> AgentRecord:
+        requests.append(request)
+        return AgentRecord(
+            name=request.name,
+            kind=request.kind,
+            repo=str(request.repo_dir),
+            worktree='/w',
+            branch=request.name,
+            base='main',
+            prompt=request.prompt,
+            created_at=1.0,
+            window_id='@1',
+        )
+
+    monkeypatch.setattr('fleet.cli.spawn_agent', fake_spawn)
+    return requests
+
+
+def test_new_asks_for_name_and_task_then_prints_the_replay(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answers: list[str],
+    spawned: list[SpawnRequest],
+) -> None:
+    answers += [' fix-x ', ' fix the login ']
+    argv = ['new', '-C', str(tmp_path), '-a', 'claude', '--', '--model', 'x']
+    assert cli.main(argv) == 0
+    [request] = spawned
+    assert (request.name, request.prompt) == ('fix-x', 'fix the login')
+    assert request.extra_args == ['--model', 'x']
+    assert (
+        f"fleet new fix-x -a claude -C {tmp_path} -b main -p 'fix the login'"
+        ' -- --model x'
+    ) in capsys.readouterr().out
+
+
+def test_new_reads_the_task_from_a_pipe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    spawned: list[SpawnRequest],
+) -> None:
+    monkeypatch.setattr('sys.stdin.read', lambda: 'piped task\n')
+    assert cli.main(['new', 'fix-x', '-C', str(tmp_path)]) == 0
+    assert spawned[0].prompt == 'piped task'
+    assert 'Run again with' not in capsys.readouterr().out
+
+
+def test_send_asks_for_the_message_on_a_tty(
+    tmp_path: Path,
+    tmux: RecordingTmux,
+    answers: list[str],
+) -> None:
+    save_agent(tmp_path)
+    answers.append('carry on')
+    assert cli.main(['send', 'fix-x']) == 0
+    assert tmux.sent == [('@99', 'carry on')]
+
+
+def test_send_to_a_closed_window_shows_the_tmux_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmux: RecordingTmux,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def closed(window_id: str, _text: str) -> None:
+        raise subprocess.CalledProcessError(
+            1,
+            ['tmux', 'paste-buffer', '-t', window_id],
+            stderr="can't find window: @99\n",
+        )
+
+    monkeypatch.setattr(tmux, 'send_text', closed)
+    save_agent(tmp_path)
+    assert cli.main(['send', 'fix-x', 'hi']) == 1
+    assert capsys.readouterr().err == (
+        'fleet: error: tmux paste-buffer -t @99 failed: '
+        "can't find window: @99\n"
+    )
+
+
+def test_rm_branch_says_what_it_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmux: RecordingTmux,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    deleted: list[tuple[Path, str]] = []
+    monkeypatch.setattr('fleet.ops.unpushed_commits', lambda _r, _b: 0)
+    monkeypatch.setattr(
+        'fleet.ops.delete_branch',
+        lambda root, branch: deleted.append((root, branch)),
+    )
+    save_agent(tmp_path)
+    assert cli.main(['rm', 'fix-x', '--branch']) == 0
+    assert tmux.killed == ['@99']
+    assert deleted == [(Path('/r'), 'fix-x')]
+    out = capsys.readouterr().out
+    assert out == "removed agent 'fix-x', its worktree and branch\n"
+
+
+def test_cockpit_opens_the_dashboard_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CockpitTmux:
+        def panes(self) -> dict[str, object]:
+            return {}
+
+        def new_window(
+            self,
+            session: str,
+            name: str,
+            _cwd: Path,
+            _env: dict[str, str],
+            command: Sequence[str],
+        ) -> str:
+            opened.append((session, name, Path(command[0]).name))
+            return '@5'
+
+        def jump_command(self, target: str) -> list[str]:
+            return ['jump', target]
+
+    opened: list[tuple[str, str, str]] = []
+    ran: list[Sequence[str]] = []
+
+    def fake_run(command: Sequence[str]) -> int:
+        ran.append(command)
+        return 3
+
+    monkeypatch.delenv('FLEET_SESSION', raising=False)
+    monkeypatch.setattr('fleet.cli.default_tmux', CockpitTmux)
+    monkeypatch.setattr('fleet.cli.run_interactive', fake_run)
+    assert cli.main(['cockpit']) == 3  # noqa: PLR2004
+    assert opened == [('fleet', 'dash', 'fleet.sh')]
+    assert ran == [['jump', '@5']]
+
+
+def test_work_shows_logins_quiet_profiles_and_log_groups(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dev = AwsProfile('dev', '')
+    broken = AwsProfile('broken', '')
+    items = WorkItems(
+        alarms=(
+            ProfileAlarms(dev, (), needs_login=True, error=''),
+            ProfileAlarms(PROD, (), needs_login=False, error=''),
+            ProfileAlarms(broken, (), needs_login=False, error='denied'),
+        ),
+        log_groups=(LogGroup('/aws/lambda/api', PROD),),
+    )
+    monkeypatch.setattr('fleet.cli.load_work_items', lambda *_: (items, []))
+    assert cli.main(['work']) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        '🔑 dev: login expired, run: aws sso login --profile dev',
+        f'✓ {PROD.label}: no alarms firing',
+        f'📜 /aws/lambda/api ({PROD.label})',
+    ]
+
+
+def test_pick_ticket_without_tickets_names_the_setting() -> None:
+    with pytest.raises(ValueError, match='FLEET_JIRA_JQL'):
+        cli.pick_ticket([])
+
+
+@pytest.mark.usefixtures('fzf')
+def test_pick_ticket_fails_when_fzf_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('FZF_PICKS', '')
+    with pytest.raises(ValueError, match='no ticket picked'):
+        cli.pick_ticket([TICKET])

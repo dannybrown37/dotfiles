@@ -27,7 +27,7 @@ omit = ["scripts/test_*.py", "scripts/conftest.py"]
 
 [tool.coverage.report]
 # Line-coverage floor. Raise it, never lower it.
-fail_under = 88
+fail_under = 98
 # With the default precision of 0, 87.5 rounds up to 88 and passes.
 precision = 2
 

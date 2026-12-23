@@ -20,6 +20,7 @@ from fleet.jira import (
     adf_to_text,
     agent_name_for,
     fetch_assigned,
+    fetch_mentions,
     fetch_ticket,
     auth_header,
     issue_request_url,
@@ -354,6 +355,8 @@ class FakeJira(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"key": ')
             return
+        elif self.path.startswith('/rest/api/2/issue/ABC-3?'):
+            body = '{}'
         elif self.path.startswith('/rest/api/2/issue/ABC-1?'):
             body = json.dumps(issue_json('ABC-1'))
         else:
@@ -536,3 +539,89 @@ def test_mentions_jql_default_and_override() -> None:
 def test_search_url_takes_another_jql() -> None:
     url = urlsplit(search_request_url(cloud(), jql='comment ~ currentUser()'))
     assert parse_qs(url.query)['jql'] == ['comment ~ currentUser()']
+
+
+def test_fetch_mentions_asks_with_the_mentions_query(fake_jira: str) -> None:
+    config = cloud(base_url=fake_jira, flavor='dc', email='')
+    assert [t.key for t in fetch_mentions(config)] == ['ABC-1']
+    asked = parse_qs(urlsplit(FakeJira.seen[0][0]).query)
+    assert asked['jql'] == [DEFAULT_MENTIONS_JQL]
+
+
+def test_answer_without_a_ticket_names_the_key(fake_jira: str) -> None:
+    config = cloud(base_url=fake_jira, flavor='dc', email='')
+    with pytest.raises(ValueError, match='no ticket for ABC-3'):
+        fetch_ticket(config, 'ABC-3')
+
+
+def test_failed_pass_entry_shows_why_and_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = [(1, '', 'not in the password store\n'), (0, 'tok\n', '')]
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        code, out, err = answers.pop(0)
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    clear_pass_cache()
+    monkeypatch.setattr('fleet.jira.subprocess.run', fake_run)
+    with pytest.raises(ValueError, match='failed: not in the password store'):
+        read_pass_entry('work/jira', now=0.0)
+    assert read_pass_entry('work/jira', now=1.0) == 'tok'
+    clear_pass_cache()
+
+
+def text_node(text: str) -> dict[str, object]:
+    return {'type': 'text', 'text': text}
+
+
+@pytest.mark.parametrize(
+    ('nodes', 'expected'),
+    [
+        (
+            [{'type': 'mention', 'attrs': {'text': '@sam'}}, text_node(' hi')],
+            '@sam hi',
+        ),
+        (
+            [
+                {
+                    'type': 'inlineCard',
+                    'attrs': {'url': 'https://x.example.test'},
+                },
+            ],
+            'https://x.example.test',
+        ),
+        (
+            [text_node('a'), {'type': 'hardBreak'}, text_node('b')],
+            'a\nb',
+        ),
+        ([{'type': 'status', 'content': [text_node('in')]}], 'in'),
+        ([text_node('a'), 'junk', {'type': 'media'}], 'a'),
+    ],
+)
+def test_adf_inline_nodes_become_text(
+    nodes: list[object],
+    expected: str,
+) -> None:
+    paragraph = {'type': 'paragraph', 'content': nodes}
+    assert adf_to_text({'type': 'doc', 'content': [paragraph]}) == expected
+
+
+def test_adf_rule_and_second_paragraph_of_a_list_item() -> None:
+    def paragraph(text: str) -> dict[str, object]:
+        return {'type': 'paragraph', 'content': [text_node(text)]}
+
+    item = {'type': 'listItem', 'content': [paragraph('a'), paragraph('b')]}
+    document = {
+        'type': 'doc',
+        'content': [
+            {'type': 'orderedList', 'content': [item]},
+            {'type': 'rule'},
+            'junk',
+            paragraph('end'),
+        ],
+    }
+    assert adf_to_text(document) == '- a\n  b\n---\nend'

@@ -256,3 +256,33 @@ def test_installed_status(settings: Path, tmp_path: Path) -> None:
     assert not claude_hooks_installed(tmp_path / 'missing.json')
     install_claude_hooks(settings, HOOK)
     assert claude_hooks_installed(settings)
+
+
+@pytest.mark.parametrize(
+    ('content', 'message'),
+    [('[]', 'not a JSON object'), ('{"hooks": []}', 'is not an object')],
+)
+def test_install_refuses_settings_of_the_wrong_shape(
+    settings: Path,
+    content: str,
+    message: str,
+) -> None:
+    settings.write_text(content)
+    with pytest.raises(ValueError, match=message):
+        install_claude_hooks(settings, HOOK)
+    assert settings.read_text() == content
+
+
+@pytest.mark.parametrize('content', ['{"model": "opus"}', '{"hooks": []}'])
+def test_uninstall_without_hooks_changes_nothing(
+    settings: Path,
+    content: str,
+) -> None:
+    settings.write_text(content)
+    assert uninstall_claude_hooks(settings) is False
+    assert settings.read_text() == content
+
+
+def test_broken_settings_count_as_not_installed(settings: Path) -> None:
+    settings.write_text('{')
+    assert claude_hooks_installed(settings) is False

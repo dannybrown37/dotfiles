@@ -18,6 +18,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.containers import Horizontal, Vertical
+from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
@@ -67,7 +68,7 @@ from fleet.palette import (
     review_agent_name,
 )
 from fleet.procs import AgentProcess, scan_agent_processes, tmux_socket_name
-from fleet.store import Store, default_state_dir
+from fleet.store import AgentRecord, Store, default_state_dir
 from fleet.tmux import Tmux
 from fleet.work import (
     Fetchers,
@@ -170,8 +171,9 @@ def format_diff(stat: DiffStat | None) -> Text:
     return text
 
 
-def open_in_browser(pr_url: str) -> None:
-    open_url(pr_url)
+def literal(text: str) -> str:
+    """Text from outside, for a widget that reads `[...]` as styling."""
+    return text.replace('[', r'\[')
 
 
 def review_markdown(text: str) -> str:
@@ -188,13 +190,17 @@ def review_markdown(text: str) -> str:
 
 
 def agent_pr(worktree: Path) -> AgentPr | None:
-    result = subprocess.run(
-        ['gh', 'pr', 'view', '--json', 'number,url,statusCheckRollup'],  # noqa: S607
-        cwd=worktree,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ['gh', 'pr', 'view', '--json', 'number,url,statusCheckRollup'],  # noqa: S607
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        # No gh, or the worktree went away since the last refresh.
+        return None
     if result.returncode != 0:
         return None
     data = json.loads(result.stdout)
@@ -240,6 +246,21 @@ def run_captured(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def unsaved_work_warnings(record: AgentRecord) -> list[str]:
+    """What deleting the agent's worktree and branch would lose for good."""
+    warnings = []
+    worktree = Path(record.worktree)
+    if worktree.is_dir() and is_dirty(worktree):
+        warnings.append('UNCOMMITTED changes will be lost.')
+    try:
+        unpushed = unpushed_commits(Path(record.repo), record.branch)
+    except subprocess.CalledProcessError:
+        unpushed = 0
+    if unpushed:
+        warnings.append(f'{unpushed} UNPUSHED commit(s) will be lost.')
+    return warnings
+
+
 def projects_dir() -> Path:
     return Path(os.environ.get('FLEET_PROJECTS_DIR', Path.home() / 'projects'))
 
@@ -276,9 +297,10 @@ class FleetCommands(Provider):
     async def discover(self) -> Hits:
         for entry in self.entries:
             yield DiscoveryHit(
-                entry.label,
+                literal(entry.label),
                 self.callback(entry),
-                help=entry.help,
+                text=entry.label,
+                help=literal(entry.help),
             )
 
     @override
@@ -291,7 +313,7 @@ class FleetCommands(Provider):
                     score,
                     matcher.highlight(entry.label),
                     self.callback(entry),
-                    help=entry.help,
+                    help=literal(entry.help),
                 )
 
 
@@ -379,7 +401,7 @@ class SendScreen(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id='dialog'):
             yield Label(
-                f'Message to {self.agent_name}  '
+                f'Message to {literal(self.agent_name)}  '
                 '[dim](ctrl+s send · esc cancel)[/]',
             )
             yield TextArea(id='message')
@@ -563,6 +585,7 @@ class FleetApp(App[int]):
                 'Title',
                 'Why',
             )
+        agents.focus()
         self.refresh_agents()
         self.refresh_slow()
         self.refresh_radar()
@@ -572,6 +595,23 @@ class FleetApp(App[int]):
         self.set_interval(SLOW_REFRESH_SECONDS, self.refresh_slow)
         self.set_interval(RADAR_REFRESH_SECONDS, self.refresh_radar)
         self.set_interval(WORK_REFRESH_SECONDS, self.refresh_work)
+
+    def toast(
+        self,
+        message: str,
+        *,
+        title: str = '',
+        severity: SeverityLevel = 'information',
+        timeout: float | None = None,
+    ) -> None:
+        """Shown as written: most toasts quote git, gh or an agent."""
+        self.notify(
+            message,
+            title=title,
+            severity=severity,
+            timeout=timeout,
+            markup=False,
+        )
 
     # ---- which actions apply where --------------------------------------
 
@@ -634,7 +674,7 @@ class FleetApp(App[int]):
     def pick_row(self, key: str = '') -> DashboardRow | None:
         row = self.find_row(key) if key else self.selected_row()
         if row is None:
-            self.notify(
+            self.toast(
                 'no agent selected; press n to start one',
                 severity='warning',
             )
@@ -693,7 +733,7 @@ class FleetApp(App[int]):
                 format_diff(self.diffstats.get(row.key)),
                 pr_cell,
                 relative_age(now - row.started_at),
-                self.note_for(row).replace('\n', ' ')[:70],
+                Text(self.note_for(row).replace('\n', ' ')[:70]),
                 key=row.key,
             )
         if selected:
@@ -709,7 +749,7 @@ class FleetApp(App[int]):
             before = self.last_states.get(row.key)
             if before is AgentState.WORKING and row.state in NEEDS_YOU:
                 label, _ = STATE_STYLE[row.state]
-                self.notify(
+                self.toast(
                     f'{row.name} ({row.where}): {label}',
                     title='agent needs you',
                 )
@@ -732,7 +772,7 @@ class FleetApp(App[int]):
                 elapsed = now - before[1]
                 if elapsed >= LONG_COMMAND_SECONDS:
                     command = before[0].replace('▶ ', '')
-                    self.notify(
+                    self.toast(
                         f'{row.name}: {command} finished after '
                         f'{relative_age(elapsed)}',
                         title='command done',
@@ -794,7 +834,7 @@ class FleetApp(App[int]):
 
     def jump(self, row: DashboardRow) -> None:
         if not row.target:
-            self.notify(
+            self.toast(
                 f'{row.name} ({row.where}) has no tmux pane to jump to',
                 severity='warning',
             )
@@ -865,13 +905,13 @@ class FleetApp(App[int]):
         ) as error:
             detail = getattr(error, 'stderr', '') or error
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'could not start {name}: {detail}',
                 severity='error',
             )
             return
         self.call_from_thread(
-            self.notify,
+            self.toast,
             f'started {record.kind} agent {record.name}',
         )
         self.call_from_thread(self.refresh_agents)
@@ -881,16 +921,24 @@ class FleetApp(App[int]):
         if row is None:
             return
         if not row.target:
-            self.notify(
+            self.toast(
                 f'{row.name} has no tmux pane to type into',
                 severity='warning',
             )
             return
 
         def send(text: str | None) -> None:
-            if text is not None and text:
+            if text is None or not text:
+                return
+            try:
                 self.tmux.send_text(row.target, text)
-                self.notify(f'sent to {row.name}')
+            except subprocess.CalledProcessError as error:
+                self.toast(
+                    f'could not send to {row.name}: {error.stderr or error}',
+                    severity='error',
+                )
+                return
+            self.toast(f'sent to {row.name}')
 
         self.push_screen(SendScreen(row.name), send)
 
@@ -906,7 +954,7 @@ class FleetApp(App[int]):
                 'HEAD',
             ).strip()
         except (subprocess.CalledProcessError, OSError):
-            self.notify(
+            self.toast(
                 f'cannot diff {row.name}: {row.cwd} is not a git checkout',
                 severity='error',
             )
@@ -931,21 +979,21 @@ class FleetApp(App[int]):
             pr = self.agent_prs.get(row.key) if row else None
             url = pr.url if pr else ''
         if not url:
-            self.notify('no PR here yet', severity='warning')
+            self.toast('no PR here yet', severity='warning')
             return
-        open_in_browser(url)
+        self.open_url_or_warn(url)
 
     def action_draft_pr(self) -> None:
         row = self.pick_row()
         if row is None:
             return
         if row.record is None:
-            self.notify(
+            self.toast(
                 f'{row.name} is not a fleet agent: no branch to ship',
                 severity='warning',
             )
             return
-        self.notify(f'shipping {row.name}: commit, push, draft PR…')
+        self.toast(f'shipping {row.name}: commit, push, draft PR…')
         self.ship_draft(row.record.name)
 
     @work(thread=True, group='ship')
@@ -960,14 +1008,14 @@ class FleetApp(App[int]):
         except (ValueError, subprocess.CalledProcessError, OSError) as error:
             detail = getattr(error, 'stderr', '') or error
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'{name}: {detail}',
                 severity='error',
                 timeout=15,
             )
             return
-        self.call_from_thread(self.notify, f'draft PR: {url}')
-        open_in_browser(url)
+        self.call_from_thread(self.toast, f'draft PR: {url}')
+        self.open_url_or_warn(url)
 
     def action_stop(self, key: str = '') -> None:
         self.confirm_stop(key, cleanup=True)
@@ -981,7 +1029,7 @@ class FleetApp(App[int]):
             return
         record = row.record
         if record is None:
-            self.notify(
+            self.toast(
                 'fleet only stops agents it started; jump in and quit there',
                 severity='warning',
             )
@@ -992,25 +1040,24 @@ class FleetApp(App[int]):
         )
         force = False
         if cleanup:
-            worktree = Path(record.worktree)
-            question = (
-                f'Delete {record.name}?\n'
-                f'Removes worktree {record.worktree}\n'
-                f'and branch {record.branch}.'
-            )
-            if worktree.is_dir() and is_dirty(worktree):
-                question += '\n[bold red]UNCOMMITTED changes will be lost.[/]'
-                force = True
             try:
-                unpushed = unpushed_commits(Path(record.repo), record.branch)
-            except subprocess.CalledProcessError:
-                unpushed = 0
-            if unpushed:
-                question += (
-                    f'\n[bold red]{unpushed} UNPUSHED commit(s)'
-                    ' will be lost.[/]'
+                warnings = unsaved_work_warnings(record)
+            except subprocess.CalledProcessError as error:
+                self.toast(
+                    f'cannot check {record.name} for unsaved work: '
+                    f'{error.stderr or error} (X stops it, keeps files)',
+                    severity='error',
                 )
-                force = True
+                return
+            force = bool(warnings)
+            question = '\n'.join(
+                [
+                    f'Delete {record.name}?',
+                    f'Removes worktree {literal(record.worktree)}',
+                    f'and branch {record.branch}.',
+                    *(f'[bold red]{warning}[/]' for warning in warnings),
+                ],
+            )
 
         def answer(yes: bool | None) -> None:  # noqa: FBT001  Textual callback
             if yes is not True:
@@ -1025,13 +1072,13 @@ class FleetApp(App[int]):
                     force=force,
                 )
             except (ValueError, subprocess.CalledProcessError) as error:
-                self.notify(
+                self.toast(
                     str(getattr(error, 'stderr', '') or error),
                     severity='error',
                 )
                 return
             verb = 'deleted' if cleanup else 'stopped'
-            self.notify(f'{verb} {record.name}')
+            self.toast(f'{verb} {record.name}')
             self.refresh_agents()
 
         self.push_screen(ConfirmScreen(question), answer)
@@ -1062,7 +1109,7 @@ class FleetApp(App[int]):
             prs = fetch()
         except (subprocess.CalledProcessError, ValueError, OSError) as error:
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'radar ({REVIEW_TABS[tab]}): {error}',
                 severity='error',
             )
@@ -1107,8 +1154,8 @@ class FleetApp(App[int]):
                 ),
                 '✎' if row.pr.is_draft else '⚡' if row.score.quick else '',
                 f'{row.pr.repo}#{row.pr.number}',
-                row.pr.title[:60],
-                why[:120],
+                Text(row.pr.title[:60]),
+                Text(why[:120]),
                 key=row.pr.url,
             )
         if selected:
@@ -1195,14 +1242,14 @@ class FleetApp(App[int]):
                 OSError,
             ) as error:
                 self.call_from_thread(
-                    self.notify,
+                    self.toast,
                     f'review of {pr.repo}#{pr.number} failed: {error}',
                     severity='error',
                 )
             else:
                 self.review_cache.put(pr, review)
                 self.call_from_thread(
-                    self.notify,
+                    self.toast,
                     f'{pr.repo}#{pr.number}: {review.risk or "?"} risk',
                 )
             finally:
@@ -1218,7 +1265,7 @@ class FleetApp(App[int]):
         owner, repo, number = parse_pr_url(url)
         prompt = DEEP_REVIEW_PROMPT.format(url=url, number=number)
         kind = self.review_kind()
-        self.notify(f'🔍 starting {kind} review of {owner}/{repo}#{number}…')
+        self.toast(f'🔍 starting {kind} review of {owner}/{repo}#{number}…')
         # Claude has no autopilot mode; it runs interactively.
         extra_args = ['--autopilot'] if kind == 'copilot' else []
         self.with_clone(
@@ -1250,7 +1297,7 @@ class FleetApp(App[int]):
             'stop': lambda: self.action_stop(entry.target),
             'open-review': lambda: self.focus_review(entry.target),
             'deep-review': lambda: self.action_deep_review(entry.target),
-            'browser': lambda: open_in_browser(entry.target),
+            'browser': lambda: self.open_url_or_warn(entry.target),
             'open-url': lambda: self.open_url_or_warn(entry.target),
             'new': self.action_new,
             'new-agent': lambda: self.action_new(entry.target),
@@ -1269,7 +1316,7 @@ class FleetApp(App[int]):
         try:
             open_url(url)
         except (OSError, ValueError) as error:
-            self.notify(
+            self.toast(
                 f'could not open {url}: {error} (set $BROWSER?)',
                 severity='error',
             )
@@ -1277,7 +1324,7 @@ class FleetApp(App[int]):
     def agent_from_ticket(self, key: str) -> None:
         ticket = next((t for t in self.work.tickets if t.key == key), None)
         if ticket is None:
-            self.notify(
+            self.toast(
                 f'{key} is no longer in your Jira list',
                 severity='warning',
             )
@@ -1297,7 +1344,7 @@ class FleetApp(App[int]):
                 command,
             )
         except subprocess.CalledProcessError as error:
-            self.notify(
+            self.toast(
                 f'could not open {name}: {error.stderr or error}',
                 severity='error',
             )
@@ -1330,32 +1377,32 @@ class FleetApp(App[int]):
                 self.projects_dir,
             )
         except ValueError as error:
-            self.call_from_thread(self.notify, str(error), severity='error')
+            self.call_from_thread(self.toast, str(error), severity='error')
             return
         if destination.exists():
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'{destination} exists but is not a clone of '
                 f'{name_with_owner}',
                 severity='error',
             )
             return
         self.call_from_thread(
-            self.notify,
+            self.toast,
             f'cloning {name_with_owner} into {destination}…',
         )
         try:
             result = run_captured(command)
         except (OSError, subprocess.SubprocessError) as error:
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'clone failed: {describe_error(error)}',
                 severity='error',
             )
             return
         if result.returncode != 0:
             self.call_from_thread(
-                self.notify,
+                self.toast,
                 f'clone failed: {result.stderr.strip()[:300]}',
                 severity='error',
             )
@@ -1373,7 +1420,7 @@ class FleetApp(App[int]):
         self.call_from_thread(self.show_work_summary)
         for error in errors:
             if error not in self.reported_work_errors:
-                self.call_from_thread(self.notify, error, severity='warning')
+                self.call_from_thread(self.toast, error, severity='warning')
         self.reported_work_errors = set(errors)
 
     def show_work_summary(self) -> None:
