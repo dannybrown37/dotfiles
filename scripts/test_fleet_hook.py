@@ -4,13 +4,15 @@ import json
 import os
 import shutil
 import subprocess
+import time
+from io import StringIO
 from pathlib import Path
 
 import pytest
 
 from fleet import hook
 from fleet.agents import AgentState
-from fleet.store import Store
+from fleet.store import Store, default_state_dir
 
 HOOK = Path(__file__).parent / 'fleet-hook.sh'
 
@@ -316,3 +318,121 @@ def test_hook_still_exits_zero_when_announce_binary_is_missing(
     )
     assert result.returncode == 0
     assert read_state(tmp_path, 'a')['state'] == 'idle'
+
+
+@pytest.fixture
+def announcers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Fake curl and powershell.exe. Returns the log of what they were told."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    log = tmp_path / 'announced'
+    for name in ('curl', 'powershell.exe'):
+        script = bin_dir / name
+        script.write_text(
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "${{0##*/}} $*" >> {log}\n',
+        )
+        script.chmod(0o755)
+    monkeypatch.setenv('PATH', str(bin_dir), prepend=':')
+    monkeypatch.setenv('FLEET_STATE_DIR', str(tmp_path / 'state'))
+    monkeypatch.setenv('FLEET_AGENT', 'fix-x')
+    monkeypatch.setenv('FLEET_AUTOPILOT', '1')
+    monkeypatch.setenv('FLEET_NTFY_TOPIC', 'topic-x')
+    monkeypatch.delenv('FLEET_SPEAK', raising=False)
+    return log
+
+
+def wait_for_lines(log: Path, count: int) -> list[str]:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        lines = log.read_text().splitlines() if log.exists() else []
+        if len(lines) >= count:
+            return lines
+        time.sleep(0.02)
+    msg = f'expected {count} announcements in {log}'
+    raise AssertionError(msg)
+
+
+@pytest.mark.usefixtures('agent_parent')
+def test_handle_pings_once_when_the_turn_ends(announcers: Path) -> None:
+    hook.handle('claude', 'PostToolUse', '{}')
+    hook.handle('claude', 'Stop', '{}')
+    [line] = wait_for_lines(announcers, 1)
+    assert line.startswith('curl ')
+    assert 'fleet: fix-x your turn https://ntfy.sh/topic-x' in line
+
+
+@pytest.mark.usefixtures('agent_parent')
+def test_missing_announcer_does_not_stop_the_next_one(
+    announcers: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (announcers.parent / 'bin' / 'curl').unlink()
+    only_fakes = announcers.parent / 'bin'
+    (only_fakes / 'bash').symlink_to(shutil.which('bash') or '/bin/bash')
+    monkeypatch.setenv('PATH', str(only_fakes))
+    monkeypatch.setenv('FLEET_SPEAK', '1')
+    hook.handle('claude', 'Stop', '{}')
+    [line] = wait_for_lines(announcers, 1)
+    assert line.startswith('powershell.exe ')
+    assert 'fix x your turn' in line
+
+
+@pytest.mark.usefixtures('agent_parent')
+@pytest.mark.parametrize('payload', ['not json', '[1, 2]', ''])
+def test_waiting_with_an_unreadable_payload_keeps_the_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: str,
+) -> None:
+    monkeypatch.setenv('FLEET_STATE_DIR', str(tmp_path))
+    monkeypatch.delenv('FLEET_AGENT', raising=False)
+    hook.handle('claude', 'Notification', payload)
+    live = Store(tmp_path).read_session(AGENT_PID, AGENT_START)
+    assert live is not None
+    assert (live.state, live.message) == (AgentState.WAITING, '')
+
+
+@pytest.mark.parametrize(
+    ('env', 'expected'),
+    [
+        ({'FLEET_STATE_DIR': '/s', 'XDG_STATE_HOME': '/x'}, '/s'),
+        ({'XDG_STATE_HOME': '/x'}, '/x/fleet'),
+        ({}, '/home/u/.local/state/fleet'),
+    ],
+)
+def test_hook_and_dashboard_agree_on_the_state_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    expected: str,
+) -> None:
+    for name in ('FLEET_STATE_DIR', 'XDG_STATE_HOME'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('HOME', '/home/u')
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert hook.state_dir() == expected
+    assert default_state_dir({'HOME': '/home/u', **env}) == Path(expected)
+
+
+@pytest.mark.usefixtures('agent_parent')
+@pytest.mark.parametrize(
+    ('argv', 'expected'),
+    [
+        (['claude', 'UserPromptSubmit'], AgentState.WORKING),
+        (['claude'], None),
+        (['claude', 'Stop', 'extra'], None),
+    ],
+)
+def test_main_records_only_a_kind_and_an_event(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    expected: AgentState | None,
+) -> None:
+    monkeypatch.setenv('FLEET_STATE_DIR', str(tmp_path))
+    monkeypatch.delenv('FLEET_AGENT', raising=False)
+    monkeypatch.setattr('sys.argv', ['hook', *argv])
+    monkeypatch.setattr('sys.stdin', StringIO('{}'))
+    hook.main()
+    live = Store(tmp_path).read_session(AGENT_PID, AGENT_START)
+    assert (live.state if live else None) == expected

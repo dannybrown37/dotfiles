@@ -9,10 +9,13 @@ import pytest
 from fleet.worktree import (
     DiffStat,
     create_worktree,
+    current_branch,
+    delete_branch,
     diff_stat,
     is_dirty,
     remove_worktree,
     repo_root,
+    unpushed_commits,
     worktree_path,
 )
 
@@ -131,3 +134,47 @@ def test_is_dirty_and_remove(repo: Path) -> None:
     remove_worktree(repo, path, force=True)
     assert not path.exists()
     assert 'fix-x' in git(repo, 'branch', '--list', 'fix-x')
+
+
+def test_current_branch_names_the_branch_or_the_detached_commit(
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    assert current_branch(repo) == 'main'
+    git(repo, 'checkout', '-q', '--detach')
+    sha = git(repo, 'rev-parse', '--short', 'HEAD').strip()
+    assert current_branch(repo) == sha
+    assert current_branch(tmp_path) is None
+    assert current_branch(tmp_path / 'gone') is None
+
+
+def test_diff_stat_against_an_unknown_base_is_none(repo: Path) -> None:
+    assert diff_stat(repo, 'no-such-branch') is None
+
+
+def test_diff_stat_counts_a_binary_file_without_lines(repo: Path) -> None:
+    (repo / 'a.txt').write_bytes(b'\0\1\2')
+    stat = diff_stat(repo, 'main')
+    assert stat is not None
+    assert (stat.files, stat.added, stat.removed) == (1, 0, 0)
+
+
+def test_unpushed_commits_counts_only_what_this_branch_alone_holds(
+    repo: Path,
+) -> None:
+    path = create_worktree(repo, 'fix-x', 'main')
+    assert unpushed_commits(repo, 'fix-x') == 0
+    git(path, 'commit', '-q', '--allow-empty', '-m', 'only here')
+    assert unpushed_commits(repo, 'fix-x') == 1
+    git(repo, 'branch', 'copy', 'fix-x')
+    assert unpushed_commits(repo, 'fix-x') == 0
+    assert unpushed_commits(repo, 'no-such-branch') == 0
+
+
+def test_delete_branch_removes_it_and_ignores_a_missing_one(
+    repo: Path,
+) -> None:
+    git(repo, 'branch', 'old')
+    delete_branch(repo, 'old')
+    delete_branch(repo, 'old')
+    assert git(repo, 'branch', '--format=%(refname:short)') == 'main\n'

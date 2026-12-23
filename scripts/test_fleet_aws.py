@@ -320,3 +320,24 @@ def test_aws_profile_is_the_fallback(
 def test_log_group_console_url(region: str, expected: str | None) -> None:
     group = LogGroup('/aws/lambda/api', AwsProfile('prod', region))
     assert log_group_console_url(group) == expected
+
+
+def test_unreadable_answer_or_timeout_is_an_error_for_that_profile() -> None:
+    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if 'prod' in command:
+            raise subprocess.TimeoutExpired(command, 20)
+        return subprocess.CompletedProcess(command, 0, 'not json', '')
+
+    prod, dev = fetch_alarms([PROD, AwsProfile('dev', '')], run)
+    assert 'timed out' in prod.error
+    assert dev.error
+    assert (prod.alarms, dev.alarms) == ((), ())
+    assert not prod.needs_login
+    assert not dev.needs_login
+
+
+def test_fetch_alarms_without_profiles_runs_nothing() -> None:
+    def run(_command: list[str]) -> subprocess.CompletedProcess[str]:
+        raise AssertionError
+
+    assert fetch_alarms([], run) == []

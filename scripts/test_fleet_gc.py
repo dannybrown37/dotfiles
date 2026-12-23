@@ -23,6 +23,7 @@ from fleet.gc import (
     remove,
     stderr_of,
 )
+from fleet.store import AgentRecord, Store
 
 GIT_ENV = {
     'GIT_CONFIG_GLOBAL': '/dev/null',
@@ -390,3 +391,85 @@ def test_find_merged_pr_reads_gh_output(
     assert find_merged_pr('proj', 'done') == expected
     args = (tmp_path / 'args').read_text()
     assert '-R dannybrown37/proj --head done --state merged' in args
+
+
+@pytest.fixture
+def no_live_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('FLEET_TMUX_SOCKET', 'fleet-gc-test-no-server')
+    monkeypatch.setattr('fleet.cli.scan_agent_processes', list)
+    monkeypatch.setattr('fleet.ops.claude_hooks_installed', lambda: False)
+    monkeypatch.setattr('fleet.ops.copilot_hooks_installed', lambda: False)
+    monkeypatch.setattr(
+        'fleet.cli.find_merged_pr',
+        lambda _repo, _branch: MergedPr(5, 'abc'),
+    )
+
+
+@pytest.mark.usefixtures('no_live_agents')
+def test_gc_keeps_a_merged_worktree_that_an_agent_still_uses(
+    projects: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr('fleet.cli.projects_dir', lambda: projects)
+    used = add_worktree(projects, 'used')
+    free = add_worktree(projects, 'free')
+    Store(tmp_path / 'state').save(
+        AgentRecord(
+            name='fix-x',
+            kind='claude',
+            repo=str(projects / 'proj'),
+            worktree=str(used),
+            branch='used',
+            base='main',
+            prompt='',
+            created_at=1.0,
+            window_id='@1',
+        ),
+    )
+    assert cli.main(['gc', '--yes']) == 0
+    assert 'agent fix-x (gone)' in capsys.readouterr().out
+    assert used.is_dir()
+    assert not free.exists()
+
+
+def test_gc_reports_a_worktree_git_will_not_remove(
+    cli_projects: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    done = add_worktree(cli_projects, 'done')
+    git(cli_projects / 'proj', 'worktree', 'lock', str(done))
+    (cli_projects / 'ghost-worktrees').mkdir()
+    assert cli.main(['gc', '--yes']) == 1
+    out = capsys.readouterr().out
+    assert 'proj/done: failed: ' in out
+    assert 'remove -f -f' in out
+    assert f'removed empty {cli_projects / "ghost-worktrees"}' in out
+    assert done.is_dir()
+
+
+def test_gc_without_worktrees_says_where_it_looked(
+    cli_projects: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(['gc']) == 0
+    out = capsys.readouterr().out
+    assert out == f'no worktrees under {cli_projects}/*-worktrees/\n'
+
+
+def test_read_facts_of_a_broken_worktree_is_never_removable(
+    projects: Path,
+) -> None:
+    path = add_worktree(projects, 'feat')
+    (path / '.git').write_text('gitdir: /nowhere')
+    got = read_facts(path, {}, lambda _repo, _branch: SOME_PR)
+    assert got.error.startswith('git failed: ')
+    assert pick_action(got).action == 'skip'
+
+
+def test_remove_without_a_branch_touches_nothing(projects: Path) -> None:
+    path = add_worktree(projects, 'feat')
+    with pytest.raises(ValueError, match='has no branch'):
+        remove(facts(path=path, branch=None), force_branches=True)
+    assert path.is_dir()
