@@ -33,6 +33,7 @@ class WorktreeFacts:
     agent: str = ''
     pr: int | None = None
     pr_head: str = ''
+    newer_commits: int = 0
     error: str = ''
 
 
@@ -53,7 +54,17 @@ def pick_action(facts: WorktreeFacts) -> Decision:
         return Decision('skip', 'uncommitted or untracked files')
     if facts.pr is None:
         return Decision('skip', 'no merged PR')
-    return Decision('remove', 'PR merged')
+    return pick_merged(facts.pr, facts.newer_commits)
+
+
+def pick_merged(pr: int, newer_commits: int) -> Decision:
+    if not newer_commits:
+        return Decision('remove', 'PR merged')
+    plural = '' if newer_commits == 1 else 's'
+    return Decision(
+        'skip',
+        f'{newer_commits} commit{plural} newer than PR #{pr}',
+    )
 
 
 def projects_dir() -> Path:
@@ -102,6 +113,20 @@ def find_merged_pr(repo: str, branch: str) -> MergedPr | None:
     return MergedPr(number=prs[0]['number'], head_sha=prs[0]['headRefOid'])
 
 
+def count_newer_commits(path: Path, pr_head: str) -> int:
+    """Commits in neither main nor the PR: the branch was used again."""
+    revs = git(
+        path,
+        'rev-list',
+        '--ignore-missing',
+        '--count',
+        'HEAD',
+        '^origin/main',
+        f'^{pr_head}',
+    )
+    return int(revs)
+
+
 def read_facts(
     path: Path,
     agents: Mapping[Path, str],
@@ -130,11 +155,18 @@ def read_facts(
         return known
     try:
         merged = merged_pr(known.repo, branch)
+        if merged is None:
+            return known
+        newer_commits = count_newer_commits(path, merged.head_sha)
     except subprocess.CalledProcessError as failure:
-        return replace(known, error=f'gh failed: {stderr_of(failure)}')
-    if merged is None:
-        return known
-    return replace(known, pr=merged.number, pr_head=merged.head_sha)
+        tool = failure.cmd[0]
+        return replace(known, error=f'{tool} failed: {stderr_of(failure)}')
+    return replace(
+        known,
+        pr=merged.number,
+        pr_head=merged.head_sha,
+        newer_commits=newer_commits,
+    )
 
 
 def stderr_of(failure: subprocess.CalledProcessError) -> str:

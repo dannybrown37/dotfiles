@@ -143,7 +143,8 @@ merged PR (`gh pr list -R dannybrown37/<repo> --head <branch> --state merged`).
 ```
 
 Always skipped: a worktree a `fleet ls` agent uses, uncommitted or untracked
-files, detached HEAD, no merged PR, or a failed `gh` lookup (e.g. a repo with
+files, detached HEAD, no merged PR, commits newer than the merged PR (the
+branch was used again), or a failed `gh` lookup (e.g. a repo with
 no GitHub remote). Removal never forces: a refused `branch -d` keeps the
 branch and says so.
 

@@ -52,7 +52,7 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout
 
 
-SOME_PR = MergedPr(number=1, head_sha='abc')
+SOME_PR = MergedPr(number=1, head_sha='a' * 40)
 MERGED = WorktreeFacts(
     path=Path('/p/proj-worktrees/feat'),
     repo='proj',
@@ -76,6 +76,14 @@ def facts(**overrides: object) -> WorktreeFacts:
             Decision('skip', 'agent feat (working)'),
         ),
         ({'pr': None}, Decision('skip', 'no merged PR')),
+        (
+            {'newer_commits': 1},
+            Decision('skip', '1 commit newer than PR #12'),
+        ),
+        (
+            {'newer_commits': 3},
+            Decision('skip', '3 commits newer than PR #12'),
+        ),
         (
             {'error': 'not a git worktree'},
             Decision('skip', 'not a git worktree'),
@@ -107,6 +115,7 @@ def projects(tmp_path: Path) -> Path:
     (repo / 'a.txt').write_text('one\n')
     git(repo, 'add', '.')
     git(repo, 'commit', '-qm', 'init')
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'main')
     return root
 
 
@@ -138,7 +147,7 @@ def test_read_facts_clean_branch_looks_up_its_pr(projects: Path) -> None:
 
     def merged_pr(repo: str, branch: str) -> MergedPr | None:
         lookups.append((repo, branch))
-        return MergedPr(number=7, head_sha='abc')
+        return MergedPr(number=7, head_sha='a' * 40)
 
     got = read_facts(path, {}, merged_pr)
     assert got == WorktreeFacts(
@@ -147,7 +156,7 @@ def test_read_facts_clean_branch_looks_up_its_pr(projects: Path) -> None:
         branch='feat',
         head=git(path, 'rev-parse', 'HEAD').strip(),
         pr=7,
-        pr_head='abc',
+        pr_head='a' * 40,
     )
     assert lookups == [('proj', 'feat')]
 
@@ -309,6 +318,54 @@ def test_prune_keeps_worktree_dirs_with_content(projects: Path) -> None:
     assert (projects / 'proj-worktrees' / 'keep').is_dir()
 
 
+def test_gc_keeps_a_branch_reused_after_its_pr_merged(
+    projects: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = add_worktree(projects, 'reused')
+    commit_file(path, 'merged.txt')
+    merged_head = git(path, 'rev-parse', 'HEAD').strip()
+    commit_file(path, 'later.txt')
+    monkeypatch.setattr('fleet.cli.gc_agent_cwds', dict)
+    monkeypatch.setattr('fleet.cli.projects_dir', lambda: projects)
+    monkeypatch.setattr(
+        'fleet.cli.find_merged_pr',
+        lambda _repo, _branch: MergedPr(5, merged_head),
+    )
+    assert cli.main(['gc', '--yes']) == 0
+    assert '1 commit newer than PR #5' in capsys.readouterr().out
+    assert path.is_dir()
+
+
+@pytest.mark.parametrize(
+    ('pr_head', 'expected'),
+    [('HEAD', 0), ('HEAD~1', 1), ('0' * 40, 2)],
+    ids=['squash-merged', 'one-later-commit', 'pr-head-not-fetched'],
+)
+def test_read_facts_counts_commits_the_pr_never_had(
+    projects: Path,
+    pr_head: str,
+    expected: int,
+) -> None:
+    path = add_worktree(projects, 'feat')
+    commit_file(path, 'one.txt')
+    commit_file(path, 'two.txt')
+    if pr_head.startswith('HEAD'):
+        pr_head = git(path, 'rev-parse', pr_head).strip()
+    got = read_facts(path, {}, lambda _repo, _branch: MergedPr(5, pr_head))
+    assert got.newer_commits == expected
+
+
+def test_read_facts_without_origin_main_is_never_removable(
+    projects: Path,
+) -> None:
+    path = add_worktree(projects, 'feat')
+    git(projects / 'proj', 'update-ref', '-d', 'refs/remotes/origin/main')
+    got = read_facts(path, {}, lambda _repo, _branch: SOME_PR)
+    assert pick_action(got).action == 'skip'
+
+
 def test_format_table_aligns_columns() -> None:
     rows = [
         (facts(), Decision('remove', 'PR merged')),
@@ -333,7 +390,7 @@ def cli_projects(
     monkeypatch.setattr('fleet.cli.gc_agent_cwds', dict)
     monkeypatch.setattr(
         'fleet.cli.find_merged_pr',
-        lambda _r, b: MergedPr(5, 'abc') if b == 'done' else None,
+        lambda _r, b: MergedPr(5, 'a' * 40) if b == 'done' else None,
     )
     monkeypatch.setattr('fleet.cli.projects_dir', lambda: projects)
     return projects
@@ -401,7 +458,7 @@ def no_live_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr('fleet.ops.copilot_hooks_installed', lambda: False)
     monkeypatch.setattr(
         'fleet.cli.find_merged_pr',
-        lambda _repo, _branch: MergedPr(5, 'abc'),
+        lambda _repo, _branch: MergedPr(5, 'a' * 40),
     )
 
 
