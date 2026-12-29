@@ -24,6 +24,7 @@ fleet new fix-flaky -p "fix the flaky gwt test"            # Claude, new worktre
 fleet new api-spike -a copilot -C ~/projects/api -b main   # Copilot, explicit repo/base
 fleet attach fix-flaky                 # open it in a pane beside you
 gh issue view 42 --json body -q .body | fleet new issue-42 # task from stdin
+fleet new sweep --at 2:22am -p "sweep the logs"            # start it later
 fleet radar --review                   # rank review requests, pre-review the new ones
 ```
 
@@ -38,6 +39,8 @@ counts them: `Agents (2/8)` means 2 of 8 are waiting on you.
 | `● waiting` | Blocked on you: a permission prompt or a question |
 | `✓ your turn` | Finished its turn |
 | `⟳ working` | Busy |
+| `◷ scheduled` | Waiting for its start time (`fleet new --at`). `x` cancels it |
+| `✗ failed` | Its start time came, but it could not start. The note says why |
 | `■ exited` | The agent quit; its window stays so the last output is readable |
 | `· no data` | Found running, but no hook has fired since hooks were installed |
 
@@ -126,6 +129,43 @@ entries that point at an old path or use an older format.
   relaunched agent starts clean, and `fleet ls --json` shows it as
   `"steps": {"done", "total", "note"}` (`null` until the first call). The
   `fleet-crew` mod in skill-tree draws it as a step bar.
+
+## Starting later (`fleet new --at`)
+
+```bash
+fleet new sweep --at 2:22am -p "sweep the logs"    # also: 02:22, "tomorrow 9am", "2026-12-29 02:22"
+fleet ls                                           # state `scheduled`, soonest first
+fleet start sweep                                  # do not wait: start it now (or retry a failed one)
+fleet rm sweep                                     # cancel it
+```
+
+```
+ fleet new --at ─► checks ─► scheduled/NAME.json (0600: holds the task) ─► Windows timer
+                                                                              │ at the time
+ fleet start NAME --job ID ◄── bash -li ◄── wsl.exe ◄── conhost --headless ◄──┘
+      │
+      ├─ claim (lock) ─► same checks ─► worktree + branch + tmux window ─► an agent like any other
+      └─ cannot start ─► kept as `failed` with the reason
+```
+
+- **Time**: the PC's own time zone. A bare time is the next time the clock
+  shows it. A past date is an error. The timer holds an exact moment, so a
+  later time zone change does not move it.
+- **Checked now and again at the start**: repo, base, free name and branch,
+  agent CLI, tmux, folder trust, and that the task fits in a tmux command.
+  An untrusted repo is refused unless you pass `--no-trust`.
+- **Base**: the branch name is fixed when you schedule. The worktree is made
+  from that branch as it is at the start time (fleet does not fetch).
+- **PC off or asleep**: it starts once, when the PC is back on and you are
+  logged in to Windows. Windows can take about 10 minutes to do that. The
+  timer does not wake the PC. More than 15 minutes late, `fleet ls` says so.
+- **Never twice**: a start must first take the job's lock and mark it
+  `starting`. A start that was cut off shows as `failed`; only you can retry it.
+- **Failed starts** ping like the agent would: ntfy for `--autopilot`, speech
+  with `FLEET_SPEAK=1`.
+- **Why Windows Task Scheduler**: WSL here has no systemd and no running cron,
+  and neither runs while WSL is down. A Windows timer outlives both tmux and
+  WSL, and starts WSL. So `--at` works on WSL only.
 
 ## Cleaning up merged worktrees (`fleet gc`)
 
@@ -286,6 +326,7 @@ dotfiles venv without changing directory. Tests: `uv run pytest scripts/test_fle
 | `procs.py` | `/proc` scan for live agent sessions |
 | `store.py` | On-disk records and state |
 | `agents.py`, `ops.py`, `tmux.py`, `worktree.py`, `trust.py` | Launching and supervising |
+| `clock.py`, `jobs.py`, `wintimer.py`, `schedule.py` | `fleet new --at`: time text, waiting jobs on disk, Windows timers, check and start |
 | `radar.py` | Review ranking and local pre-reviews |
 | `autopilot.py` | Autopilot prompt, `fleet pr` (commit, AI-trailer guard, push, draft PR) |
 | `palette.py`, `tui.py`, `cli.py` | Palette model, dashboard, CLI |
