@@ -45,6 +45,7 @@ from fleet.worktree import (
 
 DEFAULT_SESSION = 'fleet'
 STARTUP_GRACE_SECONDS = 20
+NAME_WAIT_SECONDS = 1
 DASHBOARD_WINDOW = 'dash'
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 HOOK_PATH = SCRIPTS_DIR / 'fleet-hook.sh'
@@ -240,7 +241,20 @@ def spawn_agent(
     tmux: Tmux,
     request: SpawnRequest,
 ) -> AgentRecord:
+    """A starting job holds its name's lock already; anyone else takes it."""
     name = validate_agent_name(request.name)
+    if request.job_id:
+        return spawn_locked(store, tmux, request)
+    with JobStore(store.root).lock(name, NAME_WAIT_SECONDS):
+        return spawn_locked(store, tmux, request)
+
+
+def spawn_locked(
+    store: Store,
+    tmux: Tmux,
+    request: SpawnRequest,
+) -> AgentRecord:
+    name = request.name
     check_name_free(store, name, request.job_id)
     root = repo_root(request.repo_dir)
     base = request.base or current_ref(request.repo_dir)
@@ -433,6 +447,41 @@ def dashboard_rows(
     return [with_shell(row, all_panes) for row in rows]
 
 
+def check_nothing_lost(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    *,
+    remove_branch: bool,
+) -> None:
+    if worktree.is_dir() and is_dirty(worktree):
+        msg = (
+            f'{worktree} has uncommitted changes; commit them or pass '
+            '--force to discard them'
+        )
+        raise ValueError(msg)
+    if remove_branch and unpushed_commits(repo, branch):
+        msg = (
+            f'branch {branch} has unpushed commits; push them or '
+            'pass --force to discard them'
+        )
+        raise ValueError(msg)
+
+
+def remove_files(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    *,
+    remove_branch: bool,
+    force: bool,
+) -> None:
+    if worktree.is_dir():
+        remove_worktree(repo, worktree, force=force)
+    if remove_branch:
+        delete_branch(repo, branch)
+
+
 def kill_agent(
     store: Store,
     tmux: Tmux,
@@ -445,28 +494,22 @@ def kill_agent(
     worktree = Path(record.worktree)
     repo = Path(record.repo)
     remove_checkout = remove_checkout or remove_branch
-    if (
-        remove_checkout
-        and worktree.is_dir()
-        and not force
-        and is_dirty(worktree)
-    ):
-        msg = (
-            f'{worktree} has uncommitted changes; commit them or pass '
-            '--force to discard them'
+    if remove_checkout and not force:
+        check_nothing_lost(
+            repo,
+            worktree,
+            record.branch,
+            remove_branch=remove_branch,
         )
-        raise ValueError(msg)
-    if remove_branch and not force and unpushed_commits(repo, record.branch):
-        msg = (
-            f'branch {record.branch} has unpushed commits; push them or '
-            'pass --force to discard them'
-        )
-        raise ValueError(msg)
     tmux.kill_window(record.window_id)
-    if remove_checkout and worktree.is_dir():
-        remove_worktree(repo, worktree, force=force)
-    if remove_branch:
-        delete_branch(repo, record.branch)
+    if remove_checkout:
+        remove_files(
+            repo,
+            worktree,
+            record.branch,
+            remove_branch=remove_branch,
+            force=force,
+        )
     JobStore(store.root).forget_started(record.name)
     store.delete(record.name)
 

@@ -1658,6 +1658,10 @@ def test_job_that_fails_to_start_calls_you(fleet: Fleet) -> None:
 
     async def scenario(pilot: Pilot[int], app: FleetApp) -> None:
         await see(pilot, '◷ scheduled')
+        with JobStore(fleet.store.root).lock('night', 0):
+            waiting_job(fleet, status='starting')
+            app.refresh_agents()
+            await see(pilot, '… starting')
         waiting_job(fleet, status='failed', error='no such base')
         app.refresh_agents()
         await toast(pilot, '✗ failed')

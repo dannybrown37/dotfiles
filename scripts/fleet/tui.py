@@ -108,7 +108,7 @@ NEEDS_YOU = frozenset(
     },
 )
 # Leaving one of these for a state that needs you rings the bell.
-CAN_STOP_ALONE = frozenset({AgentState.WORKING, AgentState.SCHEDULED})
+CAN_STOP_ALONE = frozenset({AgentState.WORKING})
 STATE_STYLE = {
     AgentState.WAITING: ('● waiting', 'bold black on yellow'),
     AgentState.IDLE: ('✓ your turn', 'bold green'),
@@ -786,7 +786,13 @@ class FleetApp(App[int]):
     def announce_state_changes(self) -> None:
         for row in self.rows:
             before = self.last_states.get(row.key)
-            if before in CAN_STOP_ALONE and row.state in NEEDS_YOU:
+            stopped = before in CAN_STOP_ALONE and row.state in NEEDS_YOU
+            failed = (
+                row.state is AgentState.FAILED
+                and before is not None
+                and before is not AgentState.FAILED
+            )
+            if stopped or failed:
                 label, _ = STATE_STYLE[row.state]
                 self.toast(
                     f'{row.name} ({row.where}): {label}',
@@ -1129,21 +1135,31 @@ class FleetApp(App[int]):
 
     def confirm_cancel(self, row: DashboardRow) -> None:
         def answer(yes: bool | None) -> None:  # noqa: FBT001  Textual callback
-            if yes is not True:
-                return
-            try:
-                cancel_job(self.store, WindowsTimer(), row.name)
-            except ValueError as error:
-                self.toast(str(error), severity='error')
-                return
-            self.toast(f'cancelled {row.name}')
-            self.refresh_agents()
+            if yes is True:
+                self.cancel_waiting(row.name)
 
         question = (
             f'Cancel {row.name}?\nIt is {row.state.value} '
             f'(start time {row.where}). No files are touched.'
         )
         self.push_screen(ConfirmScreen(question), answer)
+
+    @work(thread=True, group='cancel')
+    def cancel_waiting(self, name: str) -> None:
+        try:
+            timer_gone = cancel_job(self.store, WindowsTimer(), name)
+        except ValueError as error:
+            self.call_from_thread(self.toast, str(error), severity='error')
+            return
+        self.call_from_thread(self.toast, f'cancelled {name}')
+        if not timer_gone:
+            self.call_from_thread(
+                self.toast,
+                f'the Windows timer of {name} could not be removed; '
+                'it will find nothing to start',
+                severity='warning',
+            )
+        self.call_from_thread(self.refresh_agents)
 
     # ---- reviews ---------------------------------------------------------
 

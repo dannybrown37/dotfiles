@@ -47,6 +47,7 @@ from fleet.ops import (
     LAUNCHER_PATH,
     SpawnRequest,
     agent_binary,
+    check_nothing_lost,
     dashboard_rows,
     default_agent_kind,
     default_store,
@@ -54,6 +55,7 @@ from fleet.ops import (
     ensure_dashboard,
     fleet_session,
     kill_agent,
+    remove_files,
     review_agent_kind,
     run_interactive,
     spawn_agent,
@@ -402,7 +404,9 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    name = args.name or pick_agent_name('NAME', job_names())
+    name = validate_agent_name(
+        args.name or pick_agent_name('NAME', job_names()),
+    )
     store = Store(Path(args.state_dir)) if args.state_dir else default_store()
     outcome = start_job(store, WindowsTimer(), name, args.job)
     if outcome is None:
@@ -417,7 +421,13 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
-def cancel(job: ScheduledJob) -> int:
+def cancel(job: ScheduledJob, args: argparse.Namespace) -> int:
+    # Only a failed start can have left files; a waiting job made none.
+    if job.status == JobStatus.FAILED and (args.worktree or args.branch):
+        where = (Path(job.repo), Path(job.worktree), job.name)
+        if not args.force:
+            check_nothing_lost(*where, remove_branch=args.branch)
+        remove_files(*where, remove_branch=args.branch, force=args.force)
     timer_gone = cancel_job(default_store(), WindowsTimer(), job.name)
     was = 'failed' if job.status == JobStatus.FAILED else 'scheduled'
     print(f'removed {was} agent {job.name!r}')
@@ -436,7 +446,7 @@ def cmd_rm(args: argparse.Namespace) -> int:
     name = args.name or pick_agent_name('NAME', agent_names() + job_names())
     job = default_jobs().load(name)
     if job is not None:
-        return cancel(job)
+        return cancel(job, args)
     record = find_record(name)
     kill_agent(
         default_store(),

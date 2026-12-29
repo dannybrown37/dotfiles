@@ -161,6 +161,8 @@ fleet rm sweep                                     # cancel it
   timer does not wake the PC. More than 15 minutes late, `fleet ls` says so.
 - **Never twice**: a start must first take the job's lock and mark it
   `starting`. A start that was cut off shows as `failed`; only you can retry it.
+- **After a failed start**, `fleet rm NAME --branch` also removes the worktree
+  and branch it may have made (same unsaved-work checks as for an agent).
 - **Failed starts** ping like the agent would: ntfy for `--autopilot`, speech
   with `FLEET_SPEAK=1`.
 - **Why Windows Task Scheduler**: WSL here has no systemd and no running cron,

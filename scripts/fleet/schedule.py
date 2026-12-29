@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fleet.agents import validate_agent_name
+from fleet.clock import show_time
 from fleet.hook import ping_commands, run_pings
 from fleet.jobs import JobStatus, JobStore, ScheduledJob
 from fleet.ops import (
@@ -40,6 +41,8 @@ MAX_COMMAND_BYTES = 15_000
 TIMER_WAIT_SECONDS = 120
 PERSON_WAIT_SECONDS = 1
 ANY_JOB = ''
+# Windows never fires a timer made after its own start time.
+MIN_LEAD_SECONDS = 5
 
 Ping = Callable[[list[list[str]]], None]
 
@@ -50,13 +53,20 @@ class StartOutcome:
     record: AgentRecord | None
 
 
-def branch_checkouts(root: Path, branch: str) -> list[Path]:
+def registered_worktrees(root: Path) -> list[tuple[Path, str]]:
+    """(folder, branch ref) of each worktree git knows, even deleted ones."""
+    found = []
     blocks = git(root, 'worktree', 'list', '--porcelain').split('\n\n')
-    return [
-        Path(block.splitlines()[0].removeprefix('worktree '))
-        for block in blocks
-        if f'branch refs/heads/{branch}' in block.splitlines()
-    ]
+    for block in filter(None, blocks):
+        lines = block.splitlines()
+        refs = [
+            line.removeprefix('branch ')
+            for line in lines
+            if line.startswith('branch ')
+        ]
+        folder = Path(lines[0].removeprefix('worktree '))
+        found.append((folder, ''.join(refs)))
+    return found
 
 
 def check_worktree(root: Path, name: str, base: str) -> None:
@@ -64,10 +74,23 @@ def check_worktree(root: Path, name: str, base: str) -> None:
     if planned.exists() and not (planned / '.git').exists():
         msg = f'{planned} exists but is not a git worktree'
         raise ValueError(msg)
-    for checkout in branch_checkouts(root, name):
-        if checkout != planned:
-            msg = f'branch {name!r} is already checked out in {checkout}'
+    for folder, ref in registered_worktrees(root):
+        if folder == planned and not planned.exists():
+            msg = (
+                f'git still lists the deleted worktree {planned}; '
+                f'clear it with: git -C {root} worktree prune'
+            )
             raise ValueError(msg)
+        if folder != planned and ref == f'refs/heads/{name}':
+            msg = f'branch {name!r} is already checked out in {folder}'
+            raise ValueError(msg)
+    nested = git(
+        root,
+        *('for-each-ref', '--format=%(refname:short)', f'refs/heads/{name}/'),
+    ).split()
+    if nested:
+        msg = f'branch {nested[0]!r} exists, so git cannot make {name!r}'
+        raise ValueError(msg)
     commit = f'{base}^{{commit}}'
     try:
         git(
@@ -117,6 +140,11 @@ def timer_command(job: ScheduledJob, state_dir: Path) -> list[str]:
     ]
 
 
+def absolute_program(name: str) -> str:
+    found = shutil.which(name)
+    return name if found is None else str(Path(found).absolute())
+
+
 def schedule_agent(
     store: Store,
     timer: Timer,
@@ -129,6 +157,7 @@ def schedule_agent(
     request = replace(
         request,
         base=request.base or current_ref(request.repo_dir),
+        binary=absolute_program(request.binary),
     )
     check_can_start(store, request)
     keep = (*ANNOUNCE_ENV, *(AUTOPILOT_ENV if request.autopilot else ()))
@@ -143,7 +172,7 @@ def schedule_agent(
         base=request.base,
         prompt=request.prompt,
         extra_args=list(request.extra_args),
-        binary=str(Path(shutil.which(request.binary) or '').absolute()),
+        binary=request.binary,
         hook_path=request.hook_path,
         session=request.session,
         tmux_socket=tmux_socket,
@@ -156,6 +185,12 @@ def schedule_agent(
     jobs = JobStore(store.root)
     with jobs.lock(job.name, PERSON_WAIT_SECONDS):
         check_name_free(store, job.name)
+        if start_at - time.time() < MIN_LEAD_SECONDS:
+            msg = (
+                f'{show_time(start_at)} is now or already past; '
+                'pick a later --at, or leave it out to start now'
+            )
+            raise ValueError(msg)
         jobs.save(job)
         try:
             timer.create(
@@ -231,6 +266,8 @@ def start_job(
 ) -> StartOutcome | None:
     """None when there is nothing left to start."""
     jobs = JobStore(store.root)
+    if jobs.read(name) is None:
+        return None
     wait = PERSON_WAIT_SECONDS if job_id == ANY_JOB else TIMER_WAIT_SECONDS
     with jobs.lock(name, wait):
         job = claim(jobs, store, name, job_id)
@@ -238,13 +275,14 @@ def start_job(
             return None
         request = job_request(job)
         record = None
+        name_was_taken = store.record_path(name).exists()
         try:
             check_can_start(store, request)
             tmux = Tmux(job.tmux_socket or None)
             record = spawn_agent(store, tmux, request)
         except Exception as error:
             # Answering the trust dialog comes last: by then it is running.
-            if store.record_path(name).exists():
+            if not name_was_taken and store.record_path(name).exists():
                 record = store.load(name)
             else:
                 job = replace(

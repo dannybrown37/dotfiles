@@ -72,6 +72,9 @@ class Bench:
             ],
         )
 
+    def plain_new(self) -> int:
+        return cli.main(['new', 'night', '-C', str(self.repo), '-p', 'x'])
+
     def job(self, name: str = 'night') -> ScheduledJob:
         job = self.jobs.load(name)
         assert job is not None
@@ -318,6 +321,23 @@ def save_record(store: Store) -> None:
     )
 
 
+def deleted_worktree(bench: Bench) -> None:
+    folder = bench.root / 'proj-worktrees' / 'night'
+    git(bench.repo, 'worktree', 'add', '-q', str(folder))
+    shutil.rmtree(folder)
+
+
+def nested_branch(bench: Bench) -> None:
+    git(bench.repo, 'branch', 'night/one')
+
+
+def slow_typing(bench: Bench) -> None:
+    bench.monkeypatch.setattr(
+        'fleet.cli.parse_start',
+        lambda _text, now: now - 60,
+    )
+
+
 def nothing(_bench: Bench) -> None:
     pass
 
@@ -330,6 +350,9 @@ def nothing(_bench: Bench) -> None:
         (not_wsl, [], 'needs WSL'),
         (branch_in_use, [], 'already checked out in'),
         (folder_in_the_way, [], 'not a git worktree'),
+        (deleted_worktree, [], 'worktree prune'),
+        (nested_branch, [], "branch 'night/one' exists"),
+        (slow_typing, [], 'already past'),
         (name_waiting, [], "scheduled agent 'night' already exists"),
         (name_running, [], "agent 'night' already exists"),
         (nothing, ['-b', 'nope'], "base 'nope' is not"),
@@ -436,6 +459,62 @@ def test_error_after_the_agent_runs_is_not_a_failed_start(
     monkeypatch.setattr(schedule, 'spawn_agent', spawn_then_explode)
     assert bench.fire() == 0
     assert bench.jobs.list_jobs() == []
+
+
+def test_length_check_is_the_same_now_and_at_the_start(bench: Bench) -> None:
+    bench.new('night', '--', '--model', 'opus')
+    seen = schedule.request_command(schedule.job_request(bench.job()))
+    size = sum(len(arg.encode()) + 1 for arg in seen)
+    cli.main(['rm', 'night'])
+    bench.monkeypatch.setattr(schedule, 'MAX_COMMAND_BYTES', size - 1)
+    assert bench.new('night', '--', '--model', 'opus') == 1
+
+
+def test_job_is_kept_when_another_agent_took_its_name(bench: Bench) -> None:
+    bench.new()
+    save_record(bench.store)
+    assert bench.fire() == 1
+    assert 'already exists' in bench.job().error
+
+
+def test_plain_new_waits_for_whoever_holds_the_name(bench: Bench) -> None:
+    with bench.jobs.lock('night', 0):
+        assert bench.plain_new() == 1
+    assert not branch_exists(bench.repo, 'night')
+
+
+@pytest.mark.parametrize(
+    ('dirty', 'flags', 'code'),
+    [
+        (False, ['--branch'], 0),
+        (True, ['--branch'], 1),
+        (True, ['--branch', '--force'], 0),
+    ],
+)
+def test_rm_can_clean_up_after_a_failed_start(
+    bench: Bench,
+    flags: list[str],
+    code: int,
+    *,
+    dirty: bool,
+) -> None:
+    bench.new()
+    job = bench.job()
+    bench.jobs.save(replace(job, status=JobStatus.FAILED, error='tmux'))
+    git(bench.repo, 'worktree', 'add', '-q', job.worktree, '-b', 'night')
+    if dirty:
+        (Path(job.worktree) / 'new.txt').touch()
+    assert cli.main(['rm', 'night', *flags]) == code
+    kept = code != 0
+    assert Path(job.worktree).exists() is kept
+    assert branch_exists(bench.repo, 'night') is kept
+    assert bool(bench.jobs.list_jobs()) is kept
+
+
+@pytest.mark.parametrize('name', ['feature/night', '../x'])
+def test_start_refuses_a_name_that_is_a_path(bench: Bench, name: str) -> None:
+    assert cli.main(['start', name]) == 1
+    assert not bench.jobs.jobs_dir.exists()
 
 
 def test_start_cut_off_half_way_shows_as_failed(bench: Bench) -> None:
