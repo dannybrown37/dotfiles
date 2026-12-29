@@ -450,29 +450,43 @@ def test_missing_history_is_a_plain_error(
     assert 'atuin history' in capsys.readouterr().err
 
 
-def test_100k_rows_join_in_under_a_second(tmp_path: Path) -> None:
+def report_cpu_seconds(folder: Path, size: int) -> float:
+    """CPU time to report on `size` aliases and 200 history rows for each."""
+    folder.mkdir()
     rows = [
-        (n % 300, f'cmd{n % 500} --flag {n}', '/', 'me')
-        for n in range(100_000)
+        (n % 300, f'cmd{n % size} --flag {n}', '/', 'me')
+        for n in range(200 * size)
     ]
-    db = make_db(tmp_path / 'h.db', rows)
+    db = make_db(folder / 'h.db', rows)
     files = {
         'config/.bash_aliases': '\n'.join(
-            f"alias cmd{n}='x'" for n in range(500)
+            f"alias cmd{n}='x'" for n in range(size)
         ),
     }
 
-    start = time.perf_counter()
-    items = usage.inventory(files, '')
-    report = usage.build_rows(
-        items,
-        read(db),
-        usage.find_callers(items, files),
-    )
-    elapsed = time.perf_counter() - start
+    def once() -> float:
+        start = time.process_time()
+        items = usage.inventory(files, '')
+        report = usage.build_rows(
+            items,
+            read(db),
+            usage.find_callers(items, files),
+        )
+        elapsed = time.process_time() - start
+        assert len(report) == size
+        return elapsed
 
-    assert len(report) == len(items)
-    assert elapsed < 1
+    return min(once() for _ in range(3))
+
+
+def test_report_time_grows_with_history_not_history_times_items(
+    tmp_path: Path,
+) -> None:
+    # Ten times the input: about 10x for one pass, 100x for a scan per item.
+    # A ratio, because a limit in seconds fails on a slow CI machine.
+    small = report_cpu_seconds(tmp_path / 'small', 50)
+    large = report_cpu_seconds(tmp_path / 'large', 500)
+    assert large < 30 * small
 
 
 @pytest.mark.parametrize(
