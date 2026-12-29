@@ -116,6 +116,7 @@ def parse_live_state(data: dict[str, Any]) -> LiveState | None:
 
 class Store:
     def __init__(self, root: Path) -> None:
+        self.root = root
         self.agents_dir = root / 'agents'
         self.sessions_dir = root / 'sessions'
 

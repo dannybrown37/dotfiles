@@ -75,11 +75,17 @@ def announce_commands(
     it is safe inside the PowerShell string.
     """
     if state == WAITING:
-        phrase = 'needs you'
-    elif event in TURN_END_EVENTS:
-        phrase = 'your turn'
-    else:
-        return []
+        return ping_commands(name, 'needs you', env)
+    if event in TURN_END_EVENTS:
+        return ping_commands(name, 'your turn', env)
+    return []
+
+
+def ping_commands(
+    name: str,
+    phrase: str,
+    env: dict[str, str] | os._Environ[str],
+) -> list[list[str]]:
     commands = []
     topic = env.get('FLEET_NTFY_TOPIC', '') or env.get(
         'PERSONAL_ALERT_TOPIC',
@@ -105,7 +111,10 @@ def announce_commands(
 
 
 def announce(name: str, state: str, event: str) -> None:
-    commands = announce_commands(name, state, event, os.environ)
+    run_pings(announce_commands(name, state, event, os.environ))
+
+
+def run_pings(commands: list[list[str]]) -> None:
     if not commands:
         return
     import subprocess

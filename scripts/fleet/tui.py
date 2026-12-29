@@ -68,8 +68,10 @@ from fleet.palette import (
     review_agent_name,
 )
 from fleet.procs import AgentProcess, scan_agent_processes, tmux_socket_name
+from fleet.schedule import cancel_job
 from fleet.store import AgentRecord, Store, default_state_dir
 from fleet.tmux import Tmux
+from fleet.wintimer import WindowsTimer
 from fleet.work import (
     Fetchers,
     WorkItems,
@@ -97,8 +99,16 @@ HIGH_SCORE = 60
 REVIEW_TABS = {'reviews': 'Reviews', 'mine': 'My PRs'}
 CLONE_TIMEOUT_SECONDS = 600
 NEEDS_YOU = frozenset(
-    {AgentState.WAITING, AgentState.IDLE, AgentState.ERROR, AgentState.EXITED},
+    {
+        AgentState.WAITING,
+        AgentState.IDLE,
+        AgentState.ERROR,
+        AgentState.FAILED,
+        AgentState.EXITED,
+    },
 )
+# Leaving one of these for a state that needs you rings the bell.
+CAN_STOP_ALONE = frozenset({AgentState.WORKING, AgentState.SCHEDULED})
 STATE_STYLE = {
     AgentState.WAITING: ('● waiting', 'bold black on yellow'),
     AgentState.IDLE: ('✓ your turn', 'bold green'),
@@ -107,6 +117,8 @@ STATE_STYLE = {
     AgentState.EXITED: ('■ exited', 'dim'),
     AgentState.GONE: ('? gone', 'dim red'),
     AgentState.UNKNOWN: ('… starting', 'dim'),
+    AgentState.SCHEDULED: ('◷ scheduled', 'blue'),
+    AgentState.FAILED: ('✗ failed', 'bold red'),
 }
 CHECKS_STYLE = {
     radar.ChecksState.PASSING: ('✓', 'green'),
@@ -155,6 +167,11 @@ def relative_age(seconds: float) -> str:
     return f'{int(seconds // 86400)}d'
 
 
+def age_cell(row: DashboardRow, now: float) -> str:
+    age = now - row.started_at
+    return f'in {relative_age(-age)}' if age < 0 else relative_age(age)
+
+
 def format_diff(stat: DiffStat | None) -> Text:
     if stat is None:
         return Text('-', style='dim')
@@ -169,6 +186,18 @@ def format_diff(stat: DiffStat | None) -> Text:
     if extras:
         text.append(' ' + ' '.join(extras), style='dim')
     return text
+
+
+def job_preview(row: DashboardRow) -> str:
+    lines = [
+        f'{row.name}: {row.state.value}, start time {row.where}',
+        f'Start it now: fleet start {row.name}   Cancel it: x',
+        '',
+        row.message,
+    ]
+    if row.job and row.message != row.job.prompt:
+        lines += ['', row.job.prompt]
+    return '\n'.join(lines)
 
 
 def literal(text: str) -> str:
@@ -680,10 +709,20 @@ class FleetApp(App[int]):
             )
         return row
 
+    def pick_started_row(self, key: str = '') -> DashboardRow | None:
+        row = self.pick_row(key)
+        if row is None or row.job is None:
+            return row
+        self.toast(
+            f'{row.name} is not running (start time {row.where})',
+            severity='warning',
+        )
+        return None
+
     def note_for(self, row: DashboardRow) -> str:
         if row.state is AgentState.WAITING and not row.message and row.record:
             return 'no hook yet: answer its startup dialog (enter jumps in)'
-        if row.state is AgentState.UNKNOWN and row.record is None:
+        if row.state is AgentState.UNKNOWN and not (row.record or row.job):
             return 'no state yet (hooks off? fleet hooks install)'
         return row.message
 
@@ -713,7 +752,7 @@ class FleetApp(App[int]):
         now = time.time()
         for row in self.rows:
             label, style = STATE_STYLE[row.state]
-            if row.state is AgentState.UNKNOWN and row.record is None:
+            if row.state is AgentState.UNKNOWN and not (row.record or row.job):
                 label, style = '· no data', 'dim'
             pr = self.agent_prs.get(row.key)
             pr_cell = Text('-', style='dim')
@@ -732,7 +771,7 @@ class FleetApp(App[int]):
                 self.branch_cell(row),
                 format_diff(self.diffstats.get(row.key)),
                 pr_cell,
-                relative_age(now - row.started_at),
+                age_cell(row, now),
                 Text(self.note_for(row).replace('\n', ' ')[:70]),
                 key=row.key,
             )
@@ -747,7 +786,7 @@ class FleetApp(App[int]):
     def announce_state_changes(self) -> None:
         for row in self.rows:
             before = self.last_states.get(row.key)
-            if before is AgentState.WORKING and row.state in NEEDS_YOU:
+            if before in CAN_STOP_ALONE and row.state in NEEDS_YOU:
                 label, _ = STATE_STYLE[row.state]
                 self.toast(
                     f'{row.name} ({row.where}): {label}',
@@ -796,6 +835,8 @@ class FleetApp(App[int]):
                     style='dim',
                 ),
             )
+        elif row.job:
+            preview.update(Text(job_preview(row)))
         elif not row.target:
             preview.update(
                 Text(
@@ -828,7 +869,7 @@ class FleetApp(App[int]):
 
     @on(DataTable.RowSelected, '#agents-table')
     def jump_to_selected(self) -> None:
-        row = self.pick_row()
+        row = self.pick_started_row()
         if row:
             self.jump(row)
 
@@ -917,7 +958,7 @@ class FleetApp(App[int]):
         self.call_from_thread(self.refresh_agents)
 
     def action_send(self, key: str = '') -> None:
-        row = self.pick_row(key)
+        row = self.pick_started_row(key)
         if row is None:
             return
         if not row.target:
@@ -943,7 +984,7 @@ class FleetApp(App[int]):
         self.push_screen(SendScreen(row.name), send)
 
     def action_diff(self, key: str = '') -> None:
-        row = self.pick_row(key)
+        row = self.pick_started_row(key)
         if row is None:
             return
         try:
@@ -964,7 +1005,7 @@ class FleetApp(App[int]):
             subprocess.run(diff_command, check=False)  # noqa: S603
 
     def action_lazygit(self) -> None:
-        row = self.pick_row()
+        row = self.pick_started_row()
         if row is None or shutil.which('lazygit') is None:
             return
         with self.suspend():
@@ -984,7 +1025,7 @@ class FleetApp(App[int]):
         self.open_url_or_warn(url)
 
     def action_draft_pr(self) -> None:
-        row = self.pick_row()
+        row = self.pick_started_row()
         if row is None:
             return
         if row.record is None:
@@ -1026,6 +1067,9 @@ class FleetApp(App[int]):
     def confirm_stop(self, key: str, *, cleanup: bool) -> None:
         row = self.pick_row(key)
         if row is None:
+            return
+        if row.job:
+            self.confirm_cancel(row)
             return
         record = row.record
         if record is None:
@@ -1081,6 +1125,24 @@ class FleetApp(App[int]):
             self.toast(f'{verb} {record.name}')
             self.refresh_agents()
 
+        self.push_screen(ConfirmScreen(question), answer)
+
+    def confirm_cancel(self, row: DashboardRow) -> None:
+        def answer(yes: bool | None) -> None:  # noqa: FBT001  Textual callback
+            if yes is not True:
+                return
+            try:
+                cancel_job(self.store, WindowsTimer(), row.name)
+            except ValueError as error:
+                self.toast(str(error), severity='error')
+                return
+            self.toast(f'cancelled {row.name}')
+            self.refresh_agents()
+
+        question = (
+            f'Cancel {row.name}?\nIt is {row.state.value} '
+            f'(start time {row.where}). No files are touched.'
+        )
         self.push_screen(ConfirmScreen(question), answer)
 
     # ---- reviews ---------------------------------------------------------

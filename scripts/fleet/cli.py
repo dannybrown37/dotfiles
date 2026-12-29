@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -16,6 +17,7 @@ from pathlib import Path
 from fleet import VERSION, aws, jira, radar
 from fleet.agents import AGENT_KINDS, validate_agent_name
 from fleet.autopilot import PLAN_FILE, autopilot_prompt, open_draft_pr
+from fleet.clock import EXAMPLES, describe_wait, parse_start, show_time
 from fleet.gc import (
     WORKTREES_SUFFIX,
     find_worktrees,
@@ -39,6 +41,7 @@ from fleet.hooks_install import (
     uninstall_claude_hooks,
     uninstall_copilot_hooks,
 )
+from fleet.jobs import JobStatus, JobStore, ScheduledJob
 from fleet.ops import (
     HOOK_PATH,
     LAUNCHER_PATH,
@@ -57,7 +60,9 @@ from fleet.ops import (
 )
 from fleet.palette import by_urgency
 from fleet.procs import scan_agent_processes
-from fleet.store import AgentRecord, default_state_dir, make_steps
+from fleet.schedule import ANY_JOB, cancel_job, schedule_agent, start_job
+from fleet.store import AgentRecord, Store, default_state_dir, make_steps
+from fleet.wintimer import WindowsTimer
 from fleet.work import (
     WorkItems,
     integration_status,
@@ -75,8 +80,23 @@ def prompt_tty(text: str, flag_hint: str) -> str:
     return input(text).strip()
 
 
-def pick_agent_name(flag_hint: str) -> str:
-    names = [record.name for record in default_store().list_records()]
+def default_jobs() -> JobStore:
+    return JobStore(default_state_dir())
+
+
+def job_names() -> list[str]:
+    return [job.name for job in default_jobs().list_jobs()]
+
+
+def agent_names() -> list[str]:
+    return [record.name for record in default_store().list_records()]
+
+
+def pick_agent_name(
+    flag_hint: str,
+    names: Sequence[str] | None = None,
+) -> str:
+    names = agent_names() if names is None else names
     if not names:
         msg = 'no agents yet; start one with `fleet new NAME`'
         raise ValueError(msg)
@@ -101,8 +121,28 @@ def find_record(name: str | None, flag_hint: str = 'NAME') -> AgentRecord:
     try:
         return default_store().load(name)
     except KeyError:
-        msg = f'no agent named {name!r}; see `fleet ls`'
+        job = default_jobs().load(name)
+        msg = (
+            f'no agent named {name!r}; see `fleet ls`'
+            if job is None
+            else not_running_yet(job)
+        )
         raise ValueError(msg) from None
+
+
+def not_running_yet(job: ScheduledJob) -> str:
+    if job.status == JobStatus.FAILED:
+        return (
+            f'{job.name!r} did not start: {job.error}. '
+            f'Try again: fleet start {job.name}   '
+            f'remove it: fleet rm {job.name}'
+        )
+    if job.status == JobStatus.STARTING:
+        return f'{job.name!r} is starting right now; see `fleet ls`'
+    return (
+        f'{job.name!r} has not started yet: it starts '
+        f'{show_time(job.start_at)}. Start it now: fleet start {job.name}'
+    )
 
 
 def split_agent_args(argv: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -121,8 +161,11 @@ def replay_command(
     base: str,
     prompt: str,
     extra_args: Sequence[str],
+    at: str | None = None,
 ) -> str:
     parts = ['fleet', 'new', name, '-a', kind, '-C', str(repo_dir)]
+    if at is not None:
+        parts += ['--at', at]
     if base:
         parts += ['-b', base]
     if prompt:
@@ -139,7 +182,44 @@ def autopilot_task(prompt: str | None) -> str:
     return autopilot_prompt(prompt)
 
 
+def print_started(record: AgentRecord) -> None:
+    print(f'started {record.kind} agent {record.name!r} in {record.worktree}')
+    print(f'  jump in: fleet attach {record.name}   dashboard: fleet')
+
+
+def print_scheduled(job: ScheduledJob, now: float) -> None:
+    wait = describe_wait(job.start_at - now)
+    print(f'scheduled {job.kind} agent {job.name!r}')
+    print(f'  starts:     {show_time(job.start_at)} (in {wait})')
+    print(f'  works from: {job.base} in {job.repo}, as it is then')
+    print(
+        '  PC off or asleep then: it starts once, when the PC is back on '
+        'and you are logged in',
+    )
+    print(f'  cancel:     fleet rm {job.name}')
+    print(f'  start now:  fleet start {job.name}')
+
+
+def launch(request: SpawnRequest, start_at: float | None, now: float) -> str:
+    """Now, or a timer for later. Returns the base it settled on."""
+    if start_at is None:
+        record = spawn_agent(default_store(), default_tmux(), request)
+        print_started(record)
+        return record.base
+    job = schedule_agent(
+        default_store(),
+        WindowsTimer(),
+        request,
+        start_at,
+        os.environ.get('FLEET_TMUX_SOCKET', ''),
+    )
+    print_scheduled(job, now)
+    return job.base
+
+
 def cmd_new(args: argparse.Namespace, extra_args: list[str]) -> int:
+    now = time.time()
+    start_at = None if args.at is None else parse_start(args.at, now)
     prompted = False
     key_picked_with_fzf = ''
     name = args.name
@@ -164,33 +244,29 @@ def cmd_new(args: argparse.Namespace, extra_args: list[str]) -> int:
     if args.autopilot:
         prompt = autopilot_task(prompt)
     repo_dir = Path(args.repo_dir).resolve()
-    record = spawn_agent(
-        default_store(),
-        default_tmux(),
-        SpawnRequest(
-            kind=args.agent,
-            name=name,
-            repo_dir=repo_dir,
-            base=args.base or '',
-            prompt=prompt or '',
-            extra_args=extra_args,
-            binary=agent_binary(args.agent),
-            hook_path=str(HOOK_PATH),
-            session=fleet_session(),
-            auto_trust=not args.no_trust,
-            autopilot=args.autopilot,
-        ),
+    request = SpawnRequest(
+        kind=args.agent,
+        name=name,
+        repo_dir=repo_dir,
+        base=args.base or '',
+        prompt=prompt or '',
+        extra_args=extra_args,
+        binary=agent_binary(args.agent),
+        hook_path=str(HOOK_PATH),
+        session=fleet_session(),
+        auto_trust=not args.no_trust,
+        autopilot=args.autopilot,
     )
-    print(f'started {record.kind} agent {record.name!r} in {record.worktree}')
-    print(f'  jump in: fleet attach {record.name}   dashboard: fleet')
+    base = launch(request, start_at, now)
     if args.autopilot:
         print(
             f'  autopilot: read {PLAN_FILE}, tell it "go", then when it '
-            f'hands off: fleet pr {record.name}',
+            f'hands off: fleet pr {name}',
         )
     if key_picked_with_fzf:
         replay = ['fleet', 'new', name, '--jira', key_picked_with_fzf]
         replay += ['-a', args.agent, '-C', str(repo_dir)]
+        replay += [] if args.at is None else ['--at', args.at]
         print(f'Run again with:\n  {shlex.join(replay)}')
     if prompted:
         print('Run again with:')
@@ -200,9 +276,10 @@ def cmd_new(args: argparse.Namespace, extra_args: list[str]) -> int:
                 name=name,
                 kind=args.agent,
                 repo_dir=repo_dir,
-                base=record.base,
+                base=base,
                 prompt=prompt or '',
                 extra_args=extra_args,
+                at=args.at,
             ),
         )
     return 0
@@ -220,12 +297,13 @@ def cmd_ls(args: argparse.Namespace) -> int:
                         'name': row.name,
                         'kind': row.kind,
                         'state': row.state.value,
-                        'managed': row.record is not None,
+                        'managed': bool(row.record or row.job),
                         'where': row.where,
                         'shell': row.shell,
                         'cwd': str(row.cwd),
                         'message': row.message,
                         'steps': asdict(row.steps) if row.steps else None,
+                        'start_at': row.job.start_at if row.job else None,
                     }
                     for row in rows
                 ],
@@ -237,10 +315,12 @@ def cmd_ls(args: argparse.Namespace) -> int:
         return 0
     for row in rows:
         columns = (
-            f'{row.state.value:8} {row.kind:8} {row.name:24} {row.where:24}'
+            f'{row.state.value:9} {row.kind:8} {row.name:24} {row.where:24}'
             f' {row.shell or "-":12}'
         )
         print(f'{columns} {row.cwd}')
+        if row.job and row.message != row.job.prompt:
+            print(f'{"":9} {row.message}')
     if not (claude_hooks_installed() or copilot_hooks_installed()):
         print(
             '\nstates show "unknown" until hooks are on: fleet hooks install',
@@ -321,8 +401,43 @@ def cmd_send(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_start(args: argparse.Namespace) -> int:
+    name = args.name or pick_agent_name('NAME', job_names())
+    store = Store(Path(args.state_dir)) if args.state_dir else default_store()
+    outcome = start_job(store, WindowsTimer(), name, args.job)
+    if outcome is None:
+        msg = f'no scheduled agent named {name!r}; see `fleet ls`'
+        if args.job == ANY_JOB:
+            raise ValueError(msg)
+        print(msg)
+        return 0
+    if outcome.record is None:
+        raise ValueError(not_running_yet(outcome.job))
+    print_started(outcome.record)
+    return 0
+
+
+def cancel(job: ScheduledJob) -> int:
+    timer_gone = cancel_job(default_store(), WindowsTimer(), job.name)
+    was = 'failed' if job.status == JobStatus.FAILED else 'scheduled'
+    print(f'removed {was} agent {job.name!r}')
+    if Path(job.worktree).exists():
+        print(f'  worktree and branch kept: {job.worktree}')
+    if not timer_gone:
+        print(
+            'fleet: the Windows timer could not be removed; it will find '
+            'nothing to start',
+            file=sys.stderr,
+        )
+    return 0
+
+
 def cmd_rm(args: argparse.Namespace) -> int:
-    record = find_record(args.name)
+    name = args.name or pick_agent_name('NAME', agent_names() + job_names())
+    job = default_jobs().load(name)
+    if job is not None:
+        return cancel(job)
+    record = find_record(name)
     kill_agent(
         default_store(),
         default_tmux(),
@@ -674,6 +789,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    new.add_argument(
+        '--at',
+        metavar='TIME',
+        help=(
+            f'start later: {EXAMPLES}. Time only = the next time the clock '
+            'shows it. Windows holds the timer, so it survives a restart of '
+            'tmux or WSL; if the PC is off or asleep then, it starts once '
+            'the PC is back on'
+        ),
+    )
+
+    start = sub.add_parser(
+        'start',
+        help='start a waiting `new --at` agent now, or retry a failed one',
+    )
+    start.add_argument('name', nargs='?', metavar='NAME')
+    # Only the Windows timer passes these.
+    start.add_argument('--job', default=ANY_JOB, help=argparse.SUPPRESS)
+    start.add_argument('--state-dir', help=argparse.SUPPRESS)
+
     ls = sub.add_parser('ls', help='list agents and their state')
     ls.add_argument('--json', action='store_true')
 
@@ -717,7 +852,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pr.add_argument('name', nargs='?', metavar='NAME')
 
-    rm = sub.add_parser('rm', help='stop an agent')
+    rm = sub.add_parser('rm', help='stop an agent, or cancel a waiting one')
     rm.add_argument('name', nargs='?', metavar='NAME')
     rm.add_argument(
         '--worktree',
@@ -831,6 +966,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     handlers = {
         'ls': cmd_ls,
         'step': cmd_step,
+        'start': cmd_start,
         'attach': cmd_attach,
         'send': cmd_send,
         'pr': cmd_pr,
