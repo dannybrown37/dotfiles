@@ -68,6 +68,7 @@ alias cdf='code ~/projects/dotfiles'  # @doc Code Dot Files: Open the dotfiles r
 alias ni='npm install'
 alias nt='npm test'
 alias nr='npm run'
+alias nrd='npm run deploy'
 
 # Deno
 alias di='deno install'
