@@ -18,7 +18,8 @@ DASHBOARD_TITLE = 'tmux fleet:dash'
 FLEET_LS = (
     '"${DOTFILES_DIR:-$HOME/projects/dotfiles}/scripts/fleet.sh" ls --json'
 )
-NEEDS_YOU = ('waiting', 'idle')
+NEEDS_YOU = ('waiting', 'idle', 'failed')
+NOT_RUNNING = ('scheduled', 'failed')
 coach_override: list[bool] = []
 
 
@@ -68,9 +69,10 @@ def report_status() -> None:
         return
     waiting = [r['name'] for r in rows if r.get('state') in NEEDS_YOU]
     if not waiting:
+        running = [r for r in rows if r.get('state') not in NOT_RUNNING]
         app.notify(
             title='Fleet',
-            body=f'Nobody needs you. {len(rows)} agents running.',
+            body=f'Nobody needs you. {len(running)} agents running.',
         )
         return
     app.notify(

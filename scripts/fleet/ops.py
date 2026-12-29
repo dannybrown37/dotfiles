@@ -6,7 +6,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fleet.agents import (
@@ -17,10 +17,12 @@ from fleet.agents import (
     with_step_brief,
 )
 from fleet.autopilot import exclude_fleet_dir
+from fleet.clock import describe_wait, show_time
 from fleet.hooks_install import (
     claude_hooks_installed,
     copilot_hooks_installed,
 )
+from fleet.jobs import JobStatus, JobStore, ScheduledJob
 from fleet.procs import AgentProcess, process_started_at
 from fleet.store import (
     AgentRecord,
@@ -43,6 +45,7 @@ from fleet.worktree import (
 
 DEFAULT_SESSION = 'fleet'
 STARTUP_GRACE_SECONDS = 20
+NAME_WAIT_SECONDS = 1
 DASHBOARD_WINDOW = 'dash'
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 HOOK_PATH = SCRIPTS_DIR / 'fleet-hook.sh'
@@ -64,6 +67,9 @@ class SpawnRequest:
     # A pane id to split instead of opening a window in `session`.
     split_from: str = ''
     autopilot: bool = False
+    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    # Set when a waiting job starts, so that job does not block its own name.
+    job_id: str = ''
 
 
 @dataclass(frozen=True)
@@ -93,6 +99,7 @@ class DashboardRow:
     shell: str = ''
     shell_target: str = ''
     steps: Steps | None = None
+    job: ScheduledJob | None = None
 
 
 IDLE_SHELLS = frozenset({'bash', 'zsh', 'fish', 'sh', 'dash'})
@@ -207,29 +214,52 @@ def agent_env(
     return env
 
 
-def spawn_agent(
-    store: Store,
-    tmux: Tmux,
-    request: SpawnRequest,
-) -> AgentRecord:
-    name = validate_agent_name(request.name)
-    if store.record_path(name).exists():
+def check_name_free(store: Store, name: str, job_id: str = '') -> None:
+    job = JobStore(store.root).load(name)
+    if store.record_path(name).exists() or (job and job.job_id != job_id):
+        what = 'agent' if job is None else 'scheduled agent'
         msg = (
-            f'agent {name!r} already exists; remove it with `fleet rm {name}`'
+            f'{what} {name!r} already exists; remove it with `fleet rm {name}`'
         )
         raise ValueError(msg)
-    root = repo_root(request.repo_dir)
-    base = request.base or current_ref(request.repo_dir)
-    worktree = create_worktree(root, name, base)
-    command = launch_command(
+
+
+def request_command(request: SpawnRequest) -> list[str]:
+    return launch_command(
         request.kind,
-        name=name,
+        name=request.name,
         prompt=with_step_brief(request.prompt, str(LAUNCHER_PATH)),
         hook_path=request.hook_path,
         extra_args=request.extra_args,
         binary=request.binary,
         with_hooks=not claude_hooks_installed(),
     )
+
+
+def spawn_agent(
+    store: Store,
+    tmux: Tmux,
+    request: SpawnRequest,
+) -> AgentRecord:
+    """A starting job holds its name's lock already; anyone else takes it."""
+    name = validate_agent_name(request.name)
+    if request.job_id:
+        return spawn_locked(store, tmux, request)
+    with JobStore(store.root).lock(name, NAME_WAIT_SECONDS):
+        return spawn_locked(store, tmux, request)
+
+
+def spawn_locked(
+    store: Store,
+    tmux: Tmux,
+    request: SpawnRequest,
+) -> AgentRecord:
+    name = request.name
+    check_name_free(store, name, request.job_id)
+    root = repo_root(request.repo_dir)
+    base = request.base or current_ref(request.repo_dir)
+    worktree = create_worktree(root, name, base)
+    command = request_command(request)
     launch_id = uuid.uuid4().hex
     env = agent_env(
         name,
@@ -237,6 +267,7 @@ def spawn_agent(
         request.hook_path,
         store.agents_dir.parent,
         autopilot=request.autopilot,
+        parent=request.env,
     )
     if request.autopilot:
         exclude_fleet_dir(worktree)
@@ -304,6 +335,47 @@ def agent_row(view: AgentView) -> DashboardRow:
     )
 
 
+# Windows starts a missed task some minutes after the PC is back.
+OVERDUE_SECONDS = 15 * 60
+
+
+def job_state(job: ScheduledJob) -> AgentState:
+    if job.status == JobStatus.FAILED:
+        return AgentState.FAILED
+    if job.status == JobStatus.STARTING:
+        return AgentState.UNKNOWN
+    return AgentState.SCHEDULED
+
+
+def job_message(job: ScheduledJob, now: float) -> str:
+    if job.status == JobStatus.FAILED:
+        return f'did not start: {job.error}'
+    late = now - job.start_at
+    if job.status == JobStatus.SCHEDULED and late > OVERDUE_SECONDS:
+        return (
+            f'{describe_wait(late)} late, Windows has not started it; '
+            f'start it with: fleet start {job.name}'
+        )
+    return job.prompt
+
+
+def job_row(job: ScheduledJob, now: float) -> DashboardRow:
+    return DashboardRow(
+        key=f'job:{job.name}',
+        kind=job.kind,
+        name=job.name,
+        state=job_state(job),
+        message=job_message(job, now),
+        cwd=Path(job.worktree),
+        diff_base=job.base,
+        target='',
+        started_at=job.start_at,
+        where=show_time(job.start_at),
+        record=None,
+        job=job,
+    )
+
+
 def session_row(
     process: AgentProcess,
     live: LiveState | None,
@@ -353,6 +425,8 @@ def dashboard_rows(
             'copilot': copilot_hooks_installed(),
         }
     rows = [agent_row(view) for view in agent_views(store, tmux)]
+    now = time.time()
+    rows += [job_row(job, now) for job in JobStore(store.root).list_jobs()]
     all_panes = tmux.all_panes()
     panes_by_id = {pane.pane_id: pane for pane in all_panes}
     for process in processes:
@@ -373,6 +447,41 @@ def dashboard_rows(
     return [with_shell(row, all_panes) for row in rows]
 
 
+def check_nothing_lost(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    *,
+    remove_branch: bool,
+) -> None:
+    if worktree.is_dir() and is_dirty(worktree):
+        msg = (
+            f'{worktree} has uncommitted changes; commit them or pass '
+            '--force to discard them'
+        )
+        raise ValueError(msg)
+    if remove_branch and unpushed_commits(repo, branch):
+        msg = (
+            f'branch {branch} has unpushed commits; push them or '
+            'pass --force to discard them'
+        )
+        raise ValueError(msg)
+
+
+def remove_files(
+    repo: Path,
+    worktree: Path,
+    branch: str,
+    *,
+    remove_branch: bool,
+    force: bool,
+) -> None:
+    if worktree.is_dir():
+        remove_worktree(repo, worktree, force=force)
+    if remove_branch:
+        delete_branch(repo, branch)
+
+
 def kill_agent(
     store: Store,
     tmux: Tmux,
@@ -385,28 +494,23 @@ def kill_agent(
     worktree = Path(record.worktree)
     repo = Path(record.repo)
     remove_checkout = remove_checkout or remove_branch
-    if (
-        remove_checkout
-        and worktree.is_dir()
-        and not force
-        and is_dirty(worktree)
-    ):
-        msg = (
-            f'{worktree} has uncommitted changes; commit them or pass '
-            '--force to discard them'
+    if remove_checkout and not force:
+        check_nothing_lost(
+            repo,
+            worktree,
+            record.branch,
+            remove_branch=remove_branch,
         )
-        raise ValueError(msg)
-    if remove_branch and not force and unpushed_commits(repo, record.branch):
-        msg = (
-            f'branch {record.branch} has unpushed commits; push them or '
-            'pass --force to discard them'
-        )
-        raise ValueError(msg)
     tmux.kill_window(record.window_id)
-    if remove_checkout and worktree.is_dir():
-        remove_worktree(repo, worktree, force=force)
-    if remove_branch:
-        delete_branch(repo, record.branch)
+    if remove_checkout:
+        remove_files(
+            repo,
+            worktree,
+            record.branch,
+            remove_branch=remove_branch,
+            force=force,
+        )
+    JobStore(store.root).forget_started(record.name)
     store.delete(record.name)
 
 

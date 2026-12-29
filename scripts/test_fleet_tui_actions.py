@@ -25,6 +25,7 @@ from textual.widgets._toast import Toast
 
 from fleet import tui
 from fleet.agents import AgentState
+from fleet.jobs import JobStore, ScheduledJob
 from fleet.palette import PaletteEntry
 from fleet.procs import AgentProcess
 from fleet.radar import PullRequest, Review, ReviewCache
@@ -50,6 +51,7 @@ FAKE_PROGRAMS = (
     'gh',
     'lazygit',
     'powershell.exe',
+    'schtasks.exe',
     'tmux',
     'win32yank.exe',
     'xdg-open',
@@ -1565,3 +1567,105 @@ def test_run_dashboard_uses_the_configured_store_and_tmux_server(
     [app] = ran
     assert app.store.agents_dir == tmp_path / 'state' / 'agents'
     assert app.tmux.socket_name == 'private'
+
+
+# ---- waiting jobs (`fleet new --at`) -------------------------------------
+
+
+def waiting_job(
+    fleet: Fleet,
+    status: str = 'scheduled',
+    error: str = '',
+) -> None:
+    job = ScheduledJob(
+        name='night',
+        job_id='j1',
+        start_at=time.time() + 7230,
+        created_at=time.time(),
+        kind='claude',
+        repo=str(fleet.root),
+        worktree=str(fleet.root / 'proj-worktrees' / 'night'),
+        base='main',
+        prompt='sweep the [old] logs',
+        extra_args=[],
+        binary='claude',
+        hook_path='',
+        session='fleet',
+        tmux_socket='',
+        auto_trust=True,
+        autopilot=False,
+        status=status,
+        error=error,
+    )
+    JobStore(fleet.store.root).save(job)
+
+
+def test_waiting_job_shows_when_it_starts_and_cannot_be_used_yet(
+    fleet: Fleet,
+) -> None:
+    waiting_job(fleet)
+
+    async def scenario(pilot: Pilot[int], _app: FleetApp) -> None:
+        await see(pilot, '◷ scheduled')
+        await see(pilot, 'in 2h')
+        await see(pilot, 'fleet start night')
+        await see(pilot, 'sweep the [old] logs')
+        for key in ('enter', 's', 'd', 'L', 'p'):
+            await pilot.press(key)
+            await toast(pilot, 'night is not running')
+            assert screen_name(pilot) != 'SendScreen'
+            pilot.app.clear_notifications()
+            await pilot.pause()
+
+    fleet.run(scenario)
+
+
+def test_waiting_job_is_cancelled_from_the_dashboard(fleet: Fleet) -> None:
+    waiting_job(fleet)
+
+    async def scenario(pilot: Pilot[int], _app: FleetApp) -> None:
+        await see(pilot, '◷ scheduled')
+        await pilot.press('x')
+        await see(pilot, 'Cancel night?')
+        await pilot.press('n')
+        await pilot.pause()
+        assert JobStore(fleet.store.root).load('night') is not None
+        await pilot.press('x')
+        await see(pilot, 'Cancel night?')
+        await pilot.press('y')
+        await toast(pilot, 'cancelled night')
+        assert JobStore(fleet.store.root).load('night') is None
+
+    fleet.run(scenario)
+
+
+def test_job_that_started_meanwhile_is_not_cancelled(fleet: Fleet) -> None:
+    waiting_job(fleet)
+
+    async def scenario(pilot: Pilot[int], _app: FleetApp) -> None:
+        await see(pilot, '◷ scheduled')
+        await pilot.press('x')
+        await see(pilot, 'Cancel night?')
+        JobStore(fleet.store.root).delete('night')
+        await pilot.press('y')
+        await toast(pilot, 'has already started')
+
+    fleet.run(scenario)
+
+
+def test_job_that_fails_to_start_calls_you(fleet: Fleet) -> None:
+    waiting_job(fleet)
+
+    async def scenario(pilot: Pilot[int], app: FleetApp) -> None:
+        await see(pilot, '◷ scheduled')
+        with JobStore(fleet.store.root).lock('night', 0):
+            waiting_job(fleet, status='starting')
+            app.refresh_agents()
+            await see(pilot, '… starting')
+        waiting_job(fleet, status='failed', error='no such base')
+        app.refresh_agents()
+        await toast(pilot, '✗ failed')
+        await see(pilot, 'did not start: no such base')
+        await see(pilot, 'Agents (1/1)')
+
+    fleet.run(scenario)

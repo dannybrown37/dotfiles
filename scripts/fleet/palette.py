@@ -30,10 +30,12 @@ STATE_ORDER = {
     AgentState.WAITING: 0,
     AgentState.IDLE: 1,
     AgentState.ERROR: 2,
-    AgentState.EXITED: 3,
-    AgentState.WORKING: 4,
-    AgentState.UNKNOWN: 5,
-    AgentState.GONE: 6,
+    AgentState.FAILED: 3,
+    AgentState.EXITED: 4,
+    AgentState.WORKING: 5,
+    AgentState.UNKNOWN: 6,
+    AgentState.SCHEDULED: 7,
+    AgentState.GONE: 8,
 }
 
 
@@ -117,13 +119,28 @@ def cloned_remotes(repos: Sequence[Path]) -> frozenset[str]:
 def by_urgency(rows: Sequence[DashboardRow]) -> list[DashboardRow]:
     return sorted(
         rows,
-        key=lambda r: (STATE_ORDER.get(r.state, 9), r.record is None, r.name),
+        key=lambda r: (
+            STATE_ORDER.get(r.state, len(STATE_ORDER)),
+            r.job.start_at if r.job else 0,
+            r.record is None,
+            r.name,
+        ),
     )
 
 
 def agent_entries(rows: Sequence[DashboardRow]) -> list[PaletteEntry]:
     entries: list[PaletteEntry] = []
     for row in by_urgency(rows):
+        if row.job:
+            entries.append(
+                PaletteEntry(
+                    f'✕ cancel {row.name}',
+                    f'{row.state.value}, {row.where}',
+                    'stop',
+                    row.key,
+                ),
+            )
+            continue
         about = f'{row.kind}, {row.state.value}, {row.where}'
         if row.target:
             entries += [

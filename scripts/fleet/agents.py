@@ -20,6 +20,8 @@ class AgentState(StrEnum):
     EXITED = 'exited'
     GONE = 'gone'
     UNKNOWN = 'unknown'
+    SCHEDULED = 'scheduled'
+    FAILED = 'failed'
 
 
 AGENT_KINDS = ('claude', 'copilot')
