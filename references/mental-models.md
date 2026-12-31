@@ -75,3 +75,7 @@ This was a published set of physical cards from Brian Eno in 1975. Each card has
 ## Inverted Pyramid
 Apply the journalism standard to technical docs: start with important details everyone cares about, followed by supporting details that are important to many, followed by deep details only needed infrequently.
 [Inverted Pyramid](https://en.wikipedia.org/wiki/Inverted_pyramid_(journalism))
+
+## Eisenhower Matrix
+Triage by two questions: is it urgent, and is it important? Both: do it now. Important only: schedule it. Urgent only: delegate it. Neither: drop it. Urgent work shouts, so protect time for what is important but not urgent.
+[Eisenhower Matrix](https://en.wikipedia.org/wiki/Time_management#Eisenhower_method)
