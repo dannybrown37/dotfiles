@@ -90,7 +90,17 @@ alias newdotenv='echo "source .venv/bin/activate" >> .env && echo "echo \"$(base
 alias ga='git add'
 alias gaa='git add .'
 alias gap='git add -p'
-alias gb='git branch --sort=-committerdate | fzf | xargs git checkout' # @doc Fuzzy-find and checkout a git branch
+unalias gb 2>/dev/null
+function gb { # @doc Fuzzy-find and checkout a git branch; cd into its worktree if checked out elsewhere
+    local branch wt
+    branch=$(git branch --sort=-committerdate --format='%(refname:short)' | fzf) || return
+    wt=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$branch")
+    if [[ -n $wt && $wt != "$(git rev-parse --show-toplevel)" ]]; then
+        cd "$wt" && echo "cd $wt"
+    else
+        git checkout "$branch"
+    fi
+}
 alias gc='git commit -m'
 alias gca='git commit --amend -m'
 alias gcb='git checkout -b'
