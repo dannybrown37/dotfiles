@@ -5,7 +5,7 @@ repos:
   # ruff and pytest live in git-a-grip so every repo shares one copy, rather
   # than each keeping its own `bash -c '... && git add "$@"'` wrapper.
   - repo: https://github.com/dannybrown37/git-a-grip
-    rev: v0.17.1
+    rev: v0.17.3
     hooks:
       # git-a-grip only floors commitizen (>=4.0); match the commit-msg hook's rev.
       - id: commitizen-early
@@ -39,7 +39,7 @@ repos:
   # commitizen-early only sees `-m`/`-F` messages; this catches the rest
   # (editor, merge, rebase). Runs from githooks/commit-msg.
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.20.1
+    rev: v4.21.3
     hooks:
       - id: commitizen
         stages: [commit-msg]
@@ -76,7 +76,7 @@ repos:
       - id: actionlint
 
   - repo: https://github.com/crate-ci/typos
-    rev: v1.53.0
+    rev: v1.54.0
     hooks:
       # Report, don't rewrite: a "fix" to a name or a quoted string can break
       # code, so a human picks the change or adds the word to _typos.toml.
